@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -25,6 +27,7 @@ const defaultPort = 8080
 type endpoint struct {
 	c         *config
 	newServer func() *http.Server
+	movedFrom int // 使われていたため避けたポート。なければ 0
 	failed    chan error
 	moved     func() // 待受を切り替えたあとに呼ぶ
 
@@ -35,6 +38,7 @@ type endpoint struct {
 }
 
 // openEndpoint は 引数の指定 → 画面で保存した設定 → 既定値 の順で待受アドレスを決めて開く。
+// 引数で指定した場合を除き、ポートが使われていれば別の番号にする。
 // ダブルクリックでの最初の起動では、設定が終わるまで他のパソコンから開けないようにする。
 func openEndpoint(ctx context.Context, c *config, svc *service.Service) (*endpoint, error) {
 	e := &endpoint{c: c, failed: make(chan error, 1), moved: func() {}}
@@ -46,17 +50,22 @@ func openEndpoint(ctx context.Context, c *config, svc *service.Service) (*endpoi
 		return nil, err
 	}
 	if c.interactive && svc.SetupToken() != "" {
-		if err := e.listenFree(); err != nil {
+		if err := e.listenFree(service.ServerSettings{Port: defaultPort}); err != nil {
 			return nil, err
 		}
-		e.Port = e.ln.Addr().(*net.TCPAddr).Port
 		return e, svc.InitServerSettings(ctx, e.ServerSettings)
 	}
 	if !saved {
 		st = service.ServerSettings{Port: defaultPort, LAN: true}
 	}
-	e.ServerSettings = st
-	return e, e.listen(address(st))
+	if err := e.listenFree(st); err != nil {
+		return nil, err
+	}
+	if e.Port != st.Port { // 保存はしない。空けば、次の起動で元の番号に戻る
+		e.movedFrom = st.Port
+		slog.Warn("ポートが使われているため、別の番号で起動します", "port", st.Port, "using", e.Port)
+	}
+	return e, nil
 }
 
 func address(st service.ServerSettings) string {
@@ -74,24 +83,52 @@ func (e *endpoint) listen(addr string) (err error) {
 	return nil
 }
 
-func (e *endpoint) listenFree() (err error) {
-	for p := defaultPort; p < defaultPort+20; p++ {
+// listenFree は st のポートで待ち受ける。ほかのソフトが使っていれば、次の番号から空きを探す。
+func (e *endpoint) listenFree(st service.ServerSettings) (err error) {
+	e.ServerSettings = st
+	for p := st.Port; p < st.Port+20 && p <= 65535; p++ {
 		if inUse(p) {
 			continue
 		}
-		if e.ln, err = net.Listen("tcp", address(service.ServerSettings{Port: p})); err == nil {
+		e.Port = p
+		if e.ln, err = net.Listen("tcp", address(e.ServerSettings)); err == nil {
 			return nil
 		}
+		if runtime.GOOS != "windows" && errors.Is(err, fs.ErrPermission) { // 権限の問題は、番号をずらしても直らない
+			return e.listen(address(st))
+		}
 	}
-	return e.listen("127.0.0.1:0")
+	e.Port = 0 // OSに任せる
+	if err := e.listen(address(e.ServerSettings)); err != nil {
+		return err
+	}
+	e.Port = e.ln.Addr().(*net.TCPAddr).Port
+	return nil
 }
 
-// inUse は、ほかのソフトがそのポートで応答するかを調べる。
-// Windows では、ほかのソフトが全アドレスで待ち受けていても 127.0.0.1 を開けてしまうため、開くだけでは分からない。
+// inUse は、ほかのソフトがそのポートで応答するかを、このパソコンの全アドレスについて調べる。
+// Windows では、ほかのソフトが待ち受けていても、アドレスの指定が違えば同じポートを開けてしまうため、開くだけでは分からない。
 func inUse(port int) bool {
-	for _, host := range []string{"127.0.0.1", "::1"} {
-		if c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 300*time.Millisecond); err == nil {
-			c.Close()
+	hosts := []string{"127.0.0.1", "::1"}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+				hosts = append(hosts, n.IP.String())
+			}
+		}
+	}
+	found := make(chan bool, len(hosts))
+	for _, h := range hosts {
+		go func() {
+			c, err := net.DialTimeout("tcp", net.JoinHostPort(h, strconv.Itoa(port)), 300*time.Millisecond)
+			if err == nil {
+				c.Close()
+			}
+			found <- err == nil
+		}()
+	}
+	for range hosts {
+		if <-found {
 			return true
 		}
 	}

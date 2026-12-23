@@ -160,6 +160,44 @@ func TestEndpointPrecedence(t *testing.T) {
 	}
 }
 
+// 保存した番号が塞がっていれば別の番号で起動し、空けば元に戻る。
+func TestPortTaken(t *testing.T) {
+	c := config{Options: service.Options{DataDir: t.TempDir()}}
+	svc, err := service.Open(t.Context(), c.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	if err := svc.InitServerSettings(t.Context(), service.ServerSettings{Port: port, LAN: true}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Close()
+	busy, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, svc := openFor(t, c)
+	if e.Port == port || e.Port == 0 || !e.LAN || e.movedFrom != port || e.ln.Addr().(*net.TCPAddr).Port != e.Port {
+		t.Fatalf("%+v %v", e.ServerSettings, e.ln.Addr())
+	}
+	e.ln.Close()
+	svc.Close()
+	explicit := c
+	explicit.addr = busy.Addr().String()
+	svc, err = service.Open(t.Context(), c.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openEndpoint(t.Context(), &explicit, svc); err == nil {
+		t.Fatal("引数で指定した番号が、黙って変わった")
+	}
+	svc.Close()
+	busy.Close()
+	if e, _ = openFor(t, c); e.Port != port || e.movedFrom != 0 {
+		t.Fatalf("%+v", e.ServerSettings)
+	}
+}
+
 // 二重に起動すると、動いている方をブラウザで開いて終わる。
 func TestSecondLaunch(t *testing.T) {
 	if runtime.GOOS == "windows" {

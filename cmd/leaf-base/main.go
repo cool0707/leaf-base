@@ -233,6 +233,9 @@ func run(ctx context.Context, c config, ready func()) error {
 	}
 	if c.interactive {
 		fmt.Println("leaf-base を起動しました。ブラウザが開かないときは、次のアドレスを開いてください。")
+		if ep.movedFrom != 0 {
+			fmt.Printf("\n  ポート%dはほかのソフトが使っているため、今回は%dで起動しました。\n", ep.movedFrom, ep.Port)
+		}
 	}
 	first := ep.localURL(svc.SetupToken())
 	announce(svc.SetupToken())
