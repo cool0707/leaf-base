@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +22,11 @@ func open(t *testing.T, path string) *DB {
 }
 
 func TestPragmasAndPathEscaping(t *testing.T) {
-	db := open(t, filepath.Join(t.TempDir(), "空白 と?#%.db"))
+	name := "空白 と?#%.db"
+	if runtime.GOOS == "windows" { // ? はファイル名に使えない
+		name = strings.ReplaceAll(name, "?", "")
+	}
+	db := open(t, filepath.Join(t.TempDir(), name))
 	for q, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "5000"} {
 		var got string
 		if err := db.w.QueryRow("PRAGMA " + q).Scan(&got); err != nil || got != want {
