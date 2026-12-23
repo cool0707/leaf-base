@@ -65,3 +65,9 @@ textarea { width: 100%; resize: vertical } :focus-visible { outline: 2px solid v
 .notice.change { margin-top: 16px; background: light-dark(#fff4d6, #3a3216) }
 .entry { border: 1px solid var(--line); border-left: 4px solid light-dark(#d9a514, #b98f1e); border-radius: 6px; padding: 10px 14px; flex: none } .entry.row-create { border-left-color: var(--accent) } .entry.row-delete { border-left-color: var(--red) }
 .entry th { width: 22% } .entry td { width: 26% } .entry .conflict { background: light-dark(#fdeceb, #40211f) }
+.branchbar.dev { background: light-dark(#e3ecfb, #1f2c42) } .devlink { margin-top: 14px; padding: 6px 10px; border-radius: 6px; text-decoration: none } .devlink[aria-current] { background: var(--tint); font-weight: 600 }
+.warn { color: light-dark(#8a5a00, #e6b84f) } .entry p { margin: 6px 0 0 }
+@media (min-width: 1100px) { /* 詳細を開いていても、バナーのリンクを押せるようにする */
+  .branchbar { flex-wrap: nowrap; height: 38px; flex: none; white-space: nowrap } .branchbar strong { overflow: hidden; text-overflow: ellipsis } .branchbar ~ .drawer { top: 77px }
+}
+.plain .link { color: var(--accent); text-decoration: underline }

@@ -4,7 +4,7 @@ import { publish, Slot } from './extensions'
 import { Display, FieldInput, isNumeric, isSortable, normalize, same } from './fields'
 import { BulkEdit } from './Branches'
 import { RecordPanel } from './RecordPanel'
-import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad } from './ui'
+import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, isDev } from './ui'
 
 const PAGE = 50
 
@@ -74,7 +74,7 @@ export function Grid({ app, object, schema, recordId, reloadSchema, branch, onCh
         <input type="search" placeholder="検索" aria-label="検索" value={text} onChange={e => setText(e.target.value)} />
         <span className="grow" />
         <Slot name="list.actions" ctx={{ appId: app.id, object }} />
-        {!branch && <button onClick={() => open('branches')}>ブランチ</button>}
+        {!branch && !isDev(app.id) && <button onClick={() => open('branches')}>ブランチ</button>}
         {!branch && app.canManage && <button onClick={() => open('settings')}>項目の設定</button>}
         {branch && editable && <button disabled={!data?.total} onClick={() => setPanel('bulk')}>一括編集</button>}
         {editable && <button className="primary" onClick={() => open('new')}>+ 新規</button>}

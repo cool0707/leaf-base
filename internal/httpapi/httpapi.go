@@ -125,6 +125,53 @@ func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
 		return nil, svc.DeleteApp(r.Context(), a, r.PathValue("app"))
 	})
 
+	// 開発ブランチ(アプリ構造)。中の操作は {app} に「アプリID@ブランチID」を指定して、本番と同じAPIで行う
+	const devs = "/api/apps/{app}/dev-branches"
+	type mergeInput struct {
+		Fingerprint string
+		Takes       map[string]string
+	}
+	on("GET "+devs, func(r *http.Request, a service.Actor) (any, error) {
+		return svc.ListDevBranches(r.Context(), a, r.PathValue("app"))
+	})
+	on("POST "+devs, func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct {
+			Name     string
+			WithData bool
+		}](r)
+		if err != nil {
+			return nil, err
+		}
+		return created(svc.CreateDevBranch(r.Context(), a, r.PathValue("app"), in.Name, in.WithData))
+	})
+	on("DELETE "+devs+"/{dev}", func(r *http.Request, a service.Actor) (any, error) {
+		return nil, svc.DiscardDevBranch(r.Context(), a, r.PathValue("app"), r.PathValue("dev"))
+	})
+	on("POST "+devs+"/{dev}/diff", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[mergeInput](r)
+		if err != nil {
+			return nil, err
+		}
+		return svc.DevBranchDiff(r.Context(), a, r.PathValue("app"), r.PathValue("dev"), in.Takes)
+	})
+	on("POST "+devs+"/{dev}/merge", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[mergeInput](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.MergeDevBranch(r.Context(), a, r.PathValue("app"), r.PathValue("dev"), in.Fingerprint, in.Takes)
+	})
+	on("GET /api/apps/{app}/restore-points", func(r *http.Request, a service.Actor) (any, error) {
+		return svc.ListRestorePoints(r.Context(), a, r.PathValue("app"))
+	})
+	on("POST /api/apps/{app}/restore", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct{ Name string }](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.RestoreApp(r.Context(), a, r.PathValue("app"), in.Name)
+	})
+
 	// メタデータ
 	on("GET /api/apps/{app}/schema", func(r *http.Request, a service.Actor) (any, error) {
 		return svc.Schema(r.Context(), a, r.PathValue("app"))

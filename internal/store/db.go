@@ -106,7 +106,7 @@ func (d *DB) BackupTo(ctx context.Context, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	name, err := dsn(d.path, "_pragma=busy_timeout(5000)")
+	name, err := dsn(d.path, "mode=rw", "_pragma=busy_timeout(5000)") // rw: 削除済みのファイルを空で作り直さない
 	if err != nil {
 		return err
 	}
@@ -117,6 +117,77 @@ func (d *DB) BackupTo(ctx context.Context, dst string) error {
 	defer c.Close()
 	_, err = c.ExecContext(ctx, "VACUUM INTO ?", dst)
 	return err
+}
+
+// Compact は削除済みのデータが残る空き領域を取り除く。
+func (d *DB) Compact(ctx context.Context) error {
+	d.gate <- struct{}{}
+	defer func() { <-d.gate }()
+	_, err := d.w.ExecContext(ctx, "VACUUM")
+	return err
+}
+
+// Restore は稼働中のDBの内容を src で置き換える。書き込みを止めた状態で before を呼んでから始める。
+// ファイルを差し替えずSQLiteのバックアップAPIで1つのトランザクションとして書くため、接続を閉じる必要がなく、
+// 途中で落ちても元の内容が残る。
+func (d *DB) Restore(ctx context.Context, src string, before func() error) error {
+	name, err := dsn(src, "mode=ro")
+	if err != nil {
+		return err
+	}
+	select {
+	case d.gate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-d.gate }()
+	if err := before(); err != nil {
+		return err
+	}
+	c, err := d.w.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Raw(func(dc any) error {
+		b, err := dc.(interface {
+			NewRestore(string) (*sqlite.Backup, error)
+		}).NewRestore(name)
+		if err != nil {
+			return err
+		}
+		more, err := b.Step(-1)
+		if err == nil && more {
+			err = errors.New("restore did not complete")
+		}
+		return errors.Join(err, b.Finish())
+	})
+}
+
+// Remove は書き込みの終了を待ってDBを閉じ、ファイルを削除する。
+func (d *DB) Remove() error {
+	d.gate <- struct{}{}
+	err := d.Close()
+	<-d.gate
+	return errors.Join(err, RemoveFiles(d.path))
+}
+
+// RemoveFiles はDBファイルと付随するファイルを削除する。
+// Windows では読み取り中の接続が閉じるまで削除できないため、少しの間は再試行する。
+func RemoveFiles(path string) error {
+	var errs []error
+	for _, p := range []string{path + "-wal", path + "-shm", path} {
+		var err error
+		for range 20 {
+			if err = os.Remove(p); err == nil || errors.Is(err, os.ErrNotExist) {
+				err = nil
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // Migrate は user_version を見て未適用の手順だけを1つのトランザクションで適用する。

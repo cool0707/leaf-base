@@ -72,6 +72,25 @@ func TestHTTPFlow(t *testing.T) {
 	if bad["fields"].(map[string]any)[price] == nil {
 		t.Fatalf("%v", bad)
 	}
+	// 開発ブランチの中は「アプリID@ブランチID」で操作する
+	dev := app + "/dev-branches/" + call("POST", app+"/dev-branches", `{"name":"改修","withData":true}`, 200)["id"].(string)
+	inDev := strings.Replace(obj, "/objects/", "@"+dev[strings.LastIndex(dev, "/")+1:]+"/objects/", 1)
+	if n := call("GET", inDev+"/records", "", 200)["total"]; n != 1.0 {
+		t.Fatal(n)
+	}
+	memo := call("POST", inDev+"/fields", `{"label":"メモ","type":"text"}`, 200)["id"].(string)
+	call("PATCH", rec, q(map[string]any{"version": 2, "values": map[string]any{memo: "x"}}), 400)
+	diff := call("POST", dev+"/diff", `{"takes":{}}`, 200)
+	if len(diff["changes"].([]any)) != 1 {
+		t.Fatalf("%v", diff)
+	}
+	call("POST", dev+"/merge", `{"fingerprint":"x"}`, 409)
+	call("POST", dev+"/merge", q(map[string]any{"fingerprint": diff["fingerprint"]}), 204)
+	call("GET", inDev+"/records", "", 404)
+	call("DELETE", dev, "", 409)
+	call("GET", app+"/restore-points", "", 200)
+	call("POST", app+"/restore", `{"name":"../core.db"}`, 404)
+
 	flt := url.QueryEscape(q([]map[string]any{{"field": price, "op": "gt", "value": 100}}))
 	if call("GET", obj+"/records?filter="+flt, "", 200)["total"] != 1.0 {
 		t.Fatal("filter")

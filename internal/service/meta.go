@@ -163,7 +163,7 @@ func loadSchema(ctx context.Context, tx *sql.Tx) (*Schema, error) {
 	views, err := collect(ctx, tx, func(r *sql.Rows) (v View, err error) {
 		var cfg string
 		if err = r.Scan(&v.ID, &v.objectID, &v.Name, &cfg); err == nil {
-			err = json.Unmarshal([]byte(cfg), &v.Config)
+			err = unmarshal(cfg, &v.Config)
 		}
 		return
 	}, "SELECT id, object_id, name, config FROM _meta_views ORDER BY position, id")
@@ -219,6 +219,13 @@ func (s *Service) alter(ctx context.Context, a Actor, appID string, fn func(*sql
 	})
 }
 
+// unmarshal は数値を float64 にせずに読む。
+func unmarshal(s string, v any) error {
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	return d.Decode(v)
+}
+
 // physicalName は不変IDの乱数部分から物理名を作る。英数字だけになるため識別子として安全。
 func physicalName(prefix, id string) string {
 	hex := strings.ReplaceAll(id, "-", "")
@@ -238,17 +245,22 @@ func (s *Service) CreateObject(ctx context.Context, a Actor, appID string, in Ob
 		if label == "" {
 			return invalid("テーブル名を入力してください")
 		}
-		name := physicalName("t_", id)
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE "`+name+`" (
-			_id TEXT PRIMARY KEY, _version INTEGER NOT NULL,
-			_created_at TEXT NOT NULL, _created_by TEXT NOT NULL,
-			_updated_at TEXT NOT NULL, _updated_by TEXT NOT NULL) STRICT`); err != nil {
+		o := &Object{ID: id, physical: physicalName("t_", id)}
+		if err := createTable(ctx, tx, o); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO _meta_objects (id,physical_name,label,description,position,created_at)
-			VALUES (?,?,?,?,(SELECT coalesce(max(position),0)+1 FROM _meta_objects),?)`, id, name, label, in.Description, store.Now())
+			VALUES (?,?,?,?,(SELECT coalesce(max(position),0)+1 FROM _meta_objects),?)`, id, o.physical, label, in.Description, store.Now())
 		return err
 	})
+}
+
+func createTable(ctx context.Context, tx *sql.Tx, o *Object) error {
+	_, err := tx.ExecContext(ctx, "CREATE TABLE "+o.table()+` (
+		_id TEXT PRIMARY KEY, _version INTEGER NOT NULL,
+		_created_at TEXT NOT NULL, _created_by TEXT NOT NULL,
+		_updated_at TEXT NOT NULL, _updated_by TEXT NOT NULL) STRICT`)
+	return err
 }
 
 func (s *Service) UpdateObject(ctx context.Context, a Actor, appID, objectID string, in ObjectInput) error {
@@ -346,6 +358,8 @@ func (sc *Schema) normalizeField(f *Field) error {
 	return nil
 }
 
+const maxFields = 500
+
 func uniqueIndex(f Field) string { return `"u_` + f.physical + `"` }
 
 func (s *Service) CreateField(ctx context.Context, a Actor, appID, objectID string, f Field) (string, error) {
@@ -359,18 +373,10 @@ func (s *Service) CreateField(ctx context.Context, a Actor, appID, objectID stri
 		if err := sc.normalizeField(&f); err != nil {
 			return err
 		}
-		if len(o.Fields) >= 500 {
-			return invalid("1つのテーブルに作成できるフィールドは500個までです")
+		if len(o.Fields) >= maxFields {
+			return invalid("1つのテーブルに作成できるフィールドは%d個までです", maxFields)
 		}
-		ddl := "ALTER TABLE " + o.table() + " ADD COLUMN " + f.col() + " " + f.Type.sqlType()
-		if f.Type == TypeRelation {
-			target, _ := sc.object(f.Options.TargetObjectID)
-			ddl += " REFERENCES " + target.table() + "(_id)"
-		}
-		if _, err := tx.ExecContext(ctx, ddl); err != nil {
-			return err
-		}
-		if err := setUnique(ctx, tx, o, f, false); err != nil {
+		if err := addColumn(ctx, tx, sc, o, f); err != nil {
 			return err
 		}
 		opts, _ := json.Marshal(f.Options)
@@ -379,6 +385,34 @@ func (s *Service) CreateField(ctx context.Context, a Actor, appID, objectID stri
 			f.ID, o.ID, f.physical, f.Label, f.Type, f.Required, f.Unique, string(opts), o.ID, store.Now())
 		return err
 	})
+}
+
+func addColumn(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, f Field) error {
+	ddl := "ALTER TABLE " + o.table() + " ADD COLUMN " + f.col() + " " + f.Type.sqlType()
+	if f.Type == TypeRelation {
+		target, err := sc.object(f.Options.TargetObjectID)
+		if err != nil {
+			return err
+		}
+		ddl += " REFERENCES " + target.table() + "(_id)"
+	}
+	if _, err := tx.ExecContext(ctx, ddl); err != nil {
+		return err
+	}
+	return setUnique(ctx, tx, o, f, false)
+}
+
+func dropColumn(ctx context.Context, tx *sql.Tx, o *Object, f Field) error {
+	was := f.Unique
+	f.Unique = false
+	if err := setUnique(ctx, tx, o, f, was); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE "+o.table()+" DROP COLUMN "+f.col()); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM _meta_field_versions WHERE field_id = ?", f.ID)
+	return err
 }
 
 func setUnique(ctx context.Context, tx *sql.Tx, o *Object, f Field, was bool) error {
@@ -398,7 +432,7 @@ func setUnique(ctx context.Context, tx *sql.Tx, o *Object, f Field, was bool) er
 	return err
 }
 
-// UpdateField は型を除く設定を変更する。型変更はテーブル再構築を伴うため、構造ブランチ(フェーズ3)で扱う。
+// UpdateField はフィールドの設定を変更する。値の変換を伴う型の変更は、開発ブランチでだけ行える。
 func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fieldID string, in Field) error {
 	return s.alter(ctx, a, appID, func(tx *sql.Tx, sc *Schema) error {
 		o, err := sc.object(objectID)
@@ -410,43 +444,32 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fie
 			return notFound("フィールド")
 		}
 		in.ID, in.physical = old.ID, old.physical
-		if in.Type != old.Type {
-			return invalid("フィールドの型は変更できません")
-		}
 		if err := sc.normalizeField(&in); err != nil {
 			return err
 		}
-		if in.Options.Scale != old.Options.Scale || in.Options.TargetObjectID != old.Options.TargetObjectID {
-			return invalid("小数桁数と参照先は変更できません")
+		if !sameType(in, old) && !strings.Contains(appID, "@") {
+			return invalid("型・小数桁数・参照先は、開発ブランチで変更してください")
 		}
-		for _, c := range old.Options.Choices {
-			if slices.ContainsFunc(in.Options.Choices, func(n Choice) bool { return n.ID == c.ID }) {
-				continue
-			}
-			cond := in.col() + " = ?"
-			if in.Type == TypeMultiSelect {
-				cond = "EXISTS (SELECT 1 FROM json_each(" + in.col() + ") WHERE value = ?)"
-			}
-			var n int
-			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+o.table()+" WHERE "+cond, c.ID).Scan(&n); err != nil {
-				return err
-			}
-			if n > 0 {
-				return fail(CodeConflict, "選択肢「%s」は%d件のレコードで使用中のため削除できません", c.Label, n)
-			}
-			if name, err := branchUsing(ctx, tx, o, old, &c); err != nil {
-				return err
-			} else if name != "" {
-				return fail(CodeConflict, "選択肢「%s」はデータブランチ「%s」で使用中のため削除できません", c.Label, name)
-			}
+		notes, err := checkField(ctx, tx, sc, o, &old, &in)
+		if err != nil {
+			return err
 		}
-		if err := setUnique(ctx, tx, o, in, old.Unique); err != nil {
+		if len(notes.Blockers) > 0 {
+			return fail(CodeConflict, "%s", notes.Blockers[0])
+		}
+		if err := alterColumn(ctx, tx, sc, o, old, in); err != nil {
 			return err
 		}
 		opts, _ := json.Marshal(in.Options)
-		_, err = tx.ExecContext(ctx, "UPDATE _meta_fields SET label = ?, required = ?, is_unique = ?, options = ? WHERE id = ?",
-			in.Label, in.Required, in.Unique, string(opts), in.ID)
-		return err
+		if _, err = tx.ExecContext(ctx, "UPDATE _meta_fields SET label = ?, type = ?, required = ?, is_unique = ?, options = ? WHERE id = ?",
+			in.Label, in.Type, in.Required, in.Unique, string(opts), in.ID); err != nil {
+			return err
+		}
+		if in.Type == old.Type {
+			return nil
+		}
+		o.Fields[slices.IndexFunc(o.Fields, func(f Field) bool { return f.ID == in.ID })] = in
+		return cleanObject(ctx, tx, o)
 	})
 }
 
@@ -465,32 +488,51 @@ func (s *Service) DeleteField(ctx context.Context, a Actor, appID, objectID, fie
 		} else if name != "" {
 			return fail(CodeConflict, "データブランチ「%s」で変更中のため、項目「%s」を削除できません", name, f.Label)
 		}
-		was := f.Unique
-		f.Unique = false
-		if err := setUnique(ctx, tx, o, f, was); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+o.table()+" DROP COLUMN "+f.col()); err != nil {
+		if err := dropColumn(ctx, tx, o, f); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM _meta_fields WHERE id = ?", f.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE _meta_objects SET title_field_id = NULL WHERE title_field_id = ?", f.ID); err != nil {
+		o.Fields = slices.DeleteFunc(o.Fields, func(x Field) bool { return x.ID == f.ID })
+		return cleanObject(ctx, tx, o)
+	})
+}
+
+// clean は、なくなった項目や、型が変わって使えなくなった条件を取り除いたビュー設定を返す。
+func (c ViewConfig) clean(o *Object) ViewConfig {
+	out := ViewConfig{Columns: []string{}, Filters: []Filter{}, Sort: []Sort{}}
+	for _, id := range c.Columns {
+		if _, ok := o.field(id); ok {
+			out.Columns = append(out.Columns, id)
+		}
+	}
+	for _, x := range c.Filters {
+		if _, _, err := buildWhere(o, Actor{ID: "me"}, []Filter{x}, ""); err == nil {
+			out.Filters = append(out.Filters, x)
+		}
+	}
+	for _, x := range c.Sort {
+		if _, _, err := buildOrder(o, []Sort{x}); err == nil {
+			out.Sort = append(out.Sort, x)
+		}
+	}
+	return out
+}
+
+// cleanObject は、項目の削除や型の変更で成り立たなくなった見出しとビューの設定を直す。
+func cleanObject(ctx context.Context, tx *sql.Tx, o *Object) error {
+	if f, ok := o.field(o.TitleFieldID); !ok || f.Type != TypeText {
+		if _, err := tx.ExecContext(ctx, "UPDATE _meta_objects SET title_field_id = NULL WHERE id = ?", o.ID); err != nil {
 			return err
 		}
-		for _, v := range o.Views { // ビューに残った参照を取り除く
-			c := &v.Config
-			c.Columns = slices.DeleteFunc(c.Columns, func(id string) bool { return id == f.ID })
-			c.Filters = slices.DeleteFunc(c.Filters, func(x Filter) bool { return x.Field == f.ID })
-			c.Sort = slices.DeleteFunc(c.Sort, func(x Sort) bool { return x.Field == f.ID })
-			cfg, _ := json.Marshal(c)
-			if _, err := tx.ExecContext(ctx, "UPDATE _meta_views SET config = ? WHERE id = ?", string(cfg), v.ID); err != nil {
-				return err
-			}
+	}
+	for _, v := range o.Views {
+		if _, err := tx.ExecContext(ctx, "UPDATE _meta_views SET config = ? WHERE id = ?", jsonOf(v.Config.clean(o)), v.ID); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // ReorderFields は ids の順に並べ替える。全フィールドを過不足なく渡すこと。

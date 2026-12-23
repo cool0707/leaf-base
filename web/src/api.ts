@@ -5,7 +5,8 @@ export type FieldType =
 export interface Choice { id: string; label: string }
 export interface FieldOptions { choices?: Choice[]; scale?: number; targetObjectId?: string; notify?: boolean }
 export interface Field { id: string; label: string; type: FieldType; required: boolean; unique: boolean; options: FieldOptions }
-export type Value = string | number | boolean | string[] | null | undefined
+/** text は、型を変える前の値(履歴でだけ現れる)。 */
+export type Value = string | number | boolean | string[] | { text: string } | null | undefined
 export type Values = Record<string, Value>
 export interface Filter { field: string; op: string; value?: Value }
 export interface Sort { field: string; desc?: boolean }
@@ -30,6 +31,17 @@ export interface Branch {
 export interface DiffCell { fieldId: string; base: Value; main: Value; branch: Value; conflict?: boolean; problem?: string }
 export interface DiffEntry { recordId: string; title: string; action: Action; conflict?: 'cells' | 'deleted' | 'changed'; problem?: string; cells: DiffCell[] }
 export interface Diff { branch: Branch; seq: number; total: number; conflicts: number; problems: number; entries: DiffEntry[]; refs: Record<string, string> }
+export interface PropChange { key: string; name: string; base: string; main: string; branch: string; conflict?: boolean; take?: 'main' | 'branch' }
+export interface SchemaChange {
+  key: string; kind: 'object' | 'field' | 'view'; object: string; name: string; action: Action; detail?: string; props: PropChange[]
+  conflict?: 'deleted' | 'changed'; take?: 'main' | 'branch'; warnings?: string[]; blockers?: string[]
+}
+export interface SchemaDiff { fingerprint: string; changes: SchemaChange[]; unresolved: number; blocked: number; blockers?: string[] }
+export interface DevBranch {
+  id: string; name: string; withData: boolean; status: 'open' | 'merged' | 'discarded'; broken?: boolean; summary: SchemaChange[]
+  createdBy: string; createdAt: string; closedBy: string | null; closedAt: string | null
+}
+export interface RestorePoint { name: string; createdAt: string; kind: 'merge' | 'restore'; branch?: string; bytes: number }
 export interface UserRef { id: string; displayName: string; active: boolean }
 export interface User extends UserRef { email: string; roleIds: string[] }
 export interface Permission { appId: string; action: string }

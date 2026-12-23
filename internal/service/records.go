@@ -455,6 +455,10 @@ type Change struct {
 // History は新しい順に最大200件の変更履歴を返す。削除済みのフィールドの値は含めない。
 func (s *Service) History(ctx context.Context, a Actor, appID, objectID, recordID string) (out []Change, err error) {
 	err = s.readObject(ctx, a, appID, objectID, func(tx *sql.Tx, _ *Schema, o *Object) error {
+		former, err := loadFormerFields(ctx, tx)
+		if err != nil {
+			return err
+		}
 		out, err = collect(ctx, tx, func(r *sql.Rows) (c Change, err error) {
 			var raw string
 			if err = r.Scan(&c.Seq, &c.Action, &raw, &c.ActorID, &c.CreatedAt, &c.Branch); err != nil {
@@ -464,9 +468,13 @@ func (s *Service) History(ctx context.Context, a Actor, appID, objectID, recordI
 			if err = json.Unmarshal([]byte(raw), &m); err != nil {
 				return
 			}
-			for id := range m {
+			for id, change := range m {
 				if _, ok := o.field(id); !ok {
 					delete(m, id)
+				} else if f, ok := former.at(id, c.Seq); ok {
+					if m[id], err = f.formerChange(change); err != nil {
+						return
+					}
 				}
 			}
 			c.Changes, err = json.Marshal(m)

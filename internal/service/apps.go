@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 
@@ -98,13 +99,15 @@ func (s *Service) DeleteApp(ctx context.Context, a Actor, id string) error {
 		return err
 	}
 	s.mu.Lock()
-	db := s.apps[id]
-	delete(s.apps, id)
-	s.mu.Unlock()
-	if db != nil {
-		return db.Close()
+	var errs []error
+	for key, db := range s.apps {
+		if key == id || strings.HasPrefix(key, id+"@") {
+			delete(s.apps, key)
+			errs = append(errs, db.Close())
+		}
 	}
-	return nil
+	s.mu.Unlock()
+	return errors.Join(errs...)
 }
 
 func (s *Service) backupDir() string { return filepath.Join(s.opts.DataDir, "backups") }

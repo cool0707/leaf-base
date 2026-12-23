@@ -592,7 +592,7 @@ type mainHistory map[string][]struct {
 	changes map[string]struct{ Old json.RawMessage }
 }
 
-func loadMainHistory(ctx context.Context, tx *sql.Tx, o *Object, b Branch) (mainHistory, error) {
+func loadMainHistory(ctx context.Context, tx *sql.Tx, o *Object, b Branch, former formerFields) (mainHistory, error) {
 	h := mainHistory{}
 	_, err := collect(ctx, tx, func(r *sql.Rows) (struct{}, error) {
 		var id, raw string
@@ -603,6 +603,13 @@ func loadMainHistory(ctx context.Context, tx *sql.Tx, o *Object, b Branch) (main
 		err := r.Scan(&id, &e.seq, &raw)
 		if err == nil {
 			err = json.Unmarshal([]byte(raw), &e.changes)
+		}
+		for f := range e.changes {
+			// 型を変える前のログとは値を比べられない。使用中の項目の型は変えられないので、
+			// ブランチでの編集は必ず型の変更より後であり、それより前の変更は編集した人が見ている
+			if _, ok := former.at(f, e.seq); ok {
+				delete(e.changes, f)
+			}
 		}
 		h[id] = append(h[id], e)
 		return struct{}{}, err
@@ -641,7 +648,11 @@ func computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branc
 	if err != nil {
 		return nil, err
 	}
-	history, err := loadMainHistory(ctx, tx, o, b)
+	former, err := loadFormerFields(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	history, err := loadMainHistory(ctx, tx, o, b, former)
 	if err != nil {
 		return nil, err
 	}
@@ -660,8 +671,12 @@ func computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branc
 			switch {
 			case !b.isOpen(): // 完了したブランチは、記録した変更前後の値をそのまま見せる
 				if touched {
-					old := f.decode(cell.Old)
-					e.Cells = append(e.Cells, DiffCell{FieldID: f.ID, Base: old, Main: old, Branch: f.decode(cell.New)})
+					show := f.decode
+					if was, ok := former.before(f.ID, *b.ClosedAt); ok {
+						show = was.former
+					}
+					old := show(cell.Old)
+					e.Cells = append(e.Cells, DiffCell{FieldID: f.ID, Base: old, Main: old, Branch: show(cell.New)})
 				}
 			case c.action == actionDelete:
 				if e.main == nil {

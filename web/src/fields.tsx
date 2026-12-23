@@ -17,6 +17,7 @@ const grouped = (s: string) => {
 
 export function Display({ field, value, refs }: { field: Field; value: Value; refs: Record<string, string> }) {
   const userName = useUserName()
+  if (value && typeof value === 'object' && !Array.isArray(value)) return <>{value.text}</>
   if (field.type === 'boolean') return <span aria-label={value ? 'はい' : 'いいえ'}>{value ? '☑' : '☐'}</span>
   if (value === null || value === undefined || value === '') return null
   const label = (id: string) => field.options.choices?.find(c => c.id === id)?.label ?? '(削除された選択肢)'

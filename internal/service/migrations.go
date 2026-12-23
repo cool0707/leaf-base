@@ -83,6 +83,22 @@ CREATE TABLE processed_events (
   event_id TEXT PRIMARY KEY,
   processed_at TEXT NOT NULL
 ) STRICT;
+`, `
+-- 開発ブランチ(アプリ構造ブランチ)の台帳。base_schema は作成時点の定義で、マージ時の比較の基準にする。
+CREATE TABLE app_branches (
+  id TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL REFERENCES apps(id),
+  name TEXT NOT NULL,
+  with_data INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','merged','discarded')),
+  base_schema TEXT NOT NULL CHECK (json_valid(base_schema)),
+  summary TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(summary)),
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  closed_by TEXT REFERENCES users(id),
+  closed_at TEXT
+) STRICT;
+CREATE INDEX app_branches_app ON app_branches(app_id, status);
 `}
 
 var appMigrations = []string{`
@@ -174,4 +190,16 @@ CREATE TABLE data_changesets (
   updated_at TEXT NOT NULL,
   UNIQUE (branch_id, record_id)
 ) STRICT;
+`, `
+-- 型を変えたフィールドの以前の定義。until_seq までの変更ログと、created_at までに完了したデータブランチは、
+-- 以前の型の値を持つため、この定義で読む。
+CREATE TABLE _meta_field_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  field_id TEXT NOT NULL,
+  until_seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  options TEXT NOT NULL CHECK (json_valid(options)),
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX _meta_field_versions_field ON _meta_field_versions(field_id, id);
 `}

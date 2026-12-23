@@ -3,7 +3,7 @@ import { ApiError, call, get, type AppInfo, type Branch, type Change, type Obj, 
 import { publish, recordTabs, Slot } from './extensions'
 import { Display, FieldInput, normalize, same } from './fields'
 import { TaskForm, TaskList } from './Tasks'
-import { dateTime, go, message, Pending, toast, toastError, useLoad, useUserName } from './ui'
+import { dateTime, go, isDev, message, Pending, toast, toastError, useLoad, useUserName } from './ui'
 
 interface Props { app: AppInfo; object: Obj; schema: Schema; recordId?: string; branch?: Branch; editable: boolean; onClose: () => void; onSaved: () => void }
 
@@ -17,7 +17,7 @@ export function RecordPanel({ app, object, recordId, branch, editable, onClose, 
   const rec = data?.records[0]
   const ready = !recordId || !!rec
   const tabs = [{ id: 'detail', label: '詳細' }, ...(rec?.action === 'CREATE' ? [] : [{ id: 'history', label: branch ? '本番の履歴' : '履歴' }]),
-    ...(branch ? [] : [{ id: 'tasks', label: 'タスク' }, ...recordTabs])]
+    ...(branch || isDev(app.id) ? [] : [{ id: 'tasks', label: 'タスク' }, ...recordTabs])]
   const custom = recordTabs.find(t => t.id === tab)
   return (
     <aside className="drawer" aria-label="レコードの詳細" onKeyDown={e => { if (e.key === 'Escape') close() }}>

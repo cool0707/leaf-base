@@ -234,7 +234,7 @@ func (s *Service) SaveRole(ctx context.Context, a Actor, role Role) (string, err
 				return invalid("システム管理権限はアプリ単位では付与できません")
 			}
 			if p.AppID != "*" {
-				if _, err := s.app(p.AppID); err != nil {
+				if _, err := s.mainApp(p.AppID); err != nil {
 					return err
 				}
 			}

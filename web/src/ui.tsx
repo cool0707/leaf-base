@@ -104,4 +104,7 @@ export function Labeled({ label, required, error, hint, children }: { label: str
 export const dateTime = (iso: string) =>
   new Date(iso).toLocaleString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 
+/** 開発ブランチの中では、アプリIDが「アプリID@ブランチID」になる。 */
+export const isDev = (appId: string) => appId.includes('@')
+
 export const go = (path: string) => { location.hash = '#' + path }

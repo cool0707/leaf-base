@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/cool0707/leaf-base/internal/store"
@@ -114,6 +115,9 @@ func (s *Service) DrainOutbox(ctx context.Context) error {
 	s.mu.RUnlock()
 	var errs []error
 	for id, db := range apps {
+		if strings.Contains(id, "@") { // 開発ブランチでの操作は、利用者に通知しない
+			continue
+		}
 		if err := s.drainApp(ctx, db); err != nil {
 			errs = append(errs, fmt.Errorf("app %s: %w", id, err))
 		}

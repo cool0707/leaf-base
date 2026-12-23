@@ -45,7 +45,12 @@ func (s *Service) backup(ctx context.Context) (string, error) {
 	s.mu.RUnlock()
 	// core を最後に取る。アプリ側から参照されるユーザーが、必ず core 側に含まれるようにするため
 	for id, db := range apps {
-		if err := db.BackupTo(ctx, filepath.Join(tmp, appPath(id))); err != nil {
+		dst := filepath.Join(tmp, appPath(id))
+		if err := db.BackupTo(ctx, dst); err != nil {
+			if _, gone := s.app(id); gone != nil { // 取得中にアプリやブランチが削除された
+				os.Remove(dst)
+				continue
+			}
 			return "", err
 		}
 	}
@@ -80,22 +85,26 @@ func copyBackup(src, dst string) error {
 		if d.IsDir() {
 			return os.MkdirAll(filepath.Join(tmp, rel), 0o700)
 		}
-		in, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		out, err := os.OpenFile(filepath.Join(tmp, rel), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(out, in)
-		return errors.Join(err, out.Sync(), out.Close())
+		return copyFile(p, filepath.Join(tmp, rel))
 	})
 	if err != nil {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Sync(), out.Close())
 }
 
 func backupNames(dir string) ([]string, error) {

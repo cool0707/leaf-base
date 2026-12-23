@@ -94,6 +94,9 @@ func (s *Service) CreateTask(ctx context.Context, a Actor, t Task) (string, erro
 		if t.AppID == nil || t.TargetObjectID == nil || t.TargetRecordID == nil {
 			return "", invalid("紐付け先の指定が不足しています")
 		}
+		if _, err := s.mainApp(*t.AppID); err != nil {
+			return "", err
+		}
 		if _, err := s.GetRecord(ctx, a, *t.AppID, *t.TargetObjectID, *t.TargetRecordID); err != nil {
 			return "", err
 		}

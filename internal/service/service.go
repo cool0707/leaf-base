@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,13 +53,14 @@ type Service struct {
 	core *store.DB
 
 	mu   sync.RWMutex
-	apps map[string]*store.DB
+	apps map[string]*store.DB // キーは「アプリID」(本番)か「アプリID@ブランチID」(開発ブランチ)
 
 	setupToken string
 	logins     loginLimiter
 	hashSlots  chan struct{}
 	wake       chan struct{}
 	backupMu   sync.Mutex
+	devMu      sync.Mutex // 開発ブランチの反映と破棄を同時に行わない
 }
 
 // Open はデータディレクトリ内の全DBを開き、マイグレーションを適用する。
@@ -92,6 +94,10 @@ func Open(ctx context.Context, opts Options) (*Service, error) {
 		}
 		s.apps[id] = db
 	}
+	if err := s.openDevBranches(ctx, stamp); err != nil {
+		s.Close()
+		return nil, err
+	}
 	if err := s.initSetupToken(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -99,7 +105,13 @@ func Open(ctx context.Context, opts Options) (*Service, error) {
 	return s, nil
 }
 
-func appPath(id string) string { return filepath.Join("apps", id, "main.db") }
+// appPath はDBファイルの、データディレクトリからの相対パス。
+func appPath(id string) string {
+	if app, branch, ok := strings.Cut(id, "@"); ok {
+		return filepath.Join("apps", app, "branches", branch+".db")
+	}
+	return filepath.Join("apps", id, "main.db")
+}
 
 func (s *Service) openDB(ctx context.Context, rel string, steps []string, stamp string) (*store.DB, error) {
 	path := filepath.Join(s.opts.DataDir, rel)
@@ -135,6 +147,7 @@ func (s *Service) Close() error {
 	return errors.Join(errs...)
 }
 
+// app は本番か開発ブランチのDBを返す。
 func (s *Service) app(id string) (*store.DB, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -142,6 +155,14 @@ func (s *Service) app(id string) (*store.DB, error) {
 		return db, nil
 	}
 	return nil, notFound("アプリ")
+}
+
+// mainApp は本番のDBだけを返す。
+func (s *Service) mainApp(id string) (*store.DB, error) {
+	if strings.Contains(id, "@") {
+		return nil, notFound("アプリ")
+	}
+	return s.app(id)
 }
 
 func (s *Service) appIDs(ctx context.Context) (ids []string, err error) {

@@ -1,29 +1,36 @@
 import { useState } from 'react'
 import { call, get, type AppInfo, type Schema } from './api'
 import { BranchList, BranchPage } from './Branches'
+import { DevBar, DevList, DevReview } from './DevBranches'
 import { Grid } from './Grid'
 import { SchemaEditor } from './SchemaEditor'
-import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad } from './ui'
+import { Form, go, isDev, Labeled, Modal, Pending, toast, toastError, useLoad } from './ui'
 
 export function AppPage({ appId, objectId: target, sub }: { appId: string; objectId?: string; sub?: string }) {
   const [objectId, branchId] = (target ?? '').split('~') // ブランチは「テーブルID~ブランチID」で表す
   const { data, error, reload } = useLoad(async () => {
     const [apps, schema] = await Promise.all([get<AppInfo[]>('/apps'), get<Schema>(`/apps/${appId}/schema`)])
-    return { app: apps.find(a => a.id === appId)!, schema }
+    const app = apps.find(a => a.id === appId.split('@')[0])
+    if (!app) throw new Error('アプリが見つかりません')
+    return { app: { ...app, id: appId }, schema }
   }, [appId])
   const [dialog, setDialog] = useState<'object' | 'app'>()
   if (!data) return <Pending error={error} />
   const { app, schema } = data
-  const object = objectId ? schema.objects.find(o => o.id === objectId) : schema.objects[0]
+  const dev = isDev(appId)
+  const object = objectId === '_dev' ? undefined : objectId ? schema.objects.find(o => o.id === objectId) : schema.objects[0]
   return (
     <div className="app">
       <aside>
-        <div className="row between"><h2>{app.name}</h2>{app.canManage && <button className="icon" title="アプリの設定" aria-label="アプリの設定" onClick={() => setDialog('app')}>⚙</button>}</div>
+        <div className="row between"><h2>{app.name}</h2>{app.canManage && !dev && <button className="icon" title="アプリの設定" aria-label="アプリの設定" onClick={() => setDialog('app')}>⚙</button>}</div>
         <nav>{schema.objects.map(o => <a key={o.id} href={`#/apps/${appId}/${o.id}`} aria-current={o === object ? 'page' : undefined}>{o.label}</a>)}</nav>
         {app.canManage && <button onClick={() => setDialog('object')}>+ テーブルを追加</button>}
+        {app.canManage && !dev && <a className="devlink" href={`#/apps/${appId}/_dev`} aria-current={objectId === '_dev' ? 'page' : undefined}>開発ブランチ</a>}
       </aside>
       <main>
-        {!object ? <div className="empty">{objectId ? 'テーブルが見つかりません' : app.canManage ? '「テーブルを追加」から始めてください' : 'テーブルがまだありません'}</div>
+        {dev && <DevBar appId={appId} review={objectId === '_dev'} />}
+        {objectId === '_dev' && app.canManage ? (dev ? <DevReview key={appId} appId={appId} /> : <DevList appId={appId} restored={reload} />)
+          : !object ? <div className="empty">{objectId ? 'テーブルが見つかりません' : app.canManage ? '「テーブルを追加」から始めてください' : 'テーブルがまだありません'}</div>
           : sub === 'settings' && app.canManage ? <SchemaEditor key={object.id} appId={appId} object={object} schema={schema} reload={reload} />
             : branchId ? <BranchPage key={branchId} app={app} object={object} schema={schema} branchId={branchId} sub={sub} reloadSchema={reload} />
               : sub === 'branches' ? <BranchList key={object.id} app={app} object={object} />

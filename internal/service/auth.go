@@ -57,6 +57,9 @@ type Actor struct {
 func (a Actor) IsAdmin() bool { return a.Can(ActionSystemAdmin, "*") }
 
 func (a Actor) Can(action, appID string) bool {
+	if base, _, ok := strings.Cut(appID, "@"); ok { // 開発ブランチの中では、何をするにもアプリの管理権限が要る
+		action, appID = ActionAppManage, base
+	}
 	for _, p := range a.Perms {
 		if p.Action == ActionSystemAdmin {
 			return true
