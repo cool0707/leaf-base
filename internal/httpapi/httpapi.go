@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cool0707/leaf-base/internal/extauth"
 	"github.com/cool0707/leaf-base/internal/service"
 )
 
@@ -23,6 +24,7 @@ const (
 type api struct {
 	svc          *service.Service
 	secureCookie bool
+	auth         Auth
 }
 
 type handler func(w http.ResponseWriter, r *http.Request) (any, error)
@@ -30,17 +32,13 @@ type authed func(r *http.Request, a service.Actor) (any, error)
 
 // New はAPIとフロントエンドを提供するハンドラーを返す。
 // secureCookie は HTTPS で提供する場合(リバースプロキシでの終端を含む)に true にする。
-func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
-	h := &api{svc, secureCookie}
+func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth) http.Handler {
+	h := &api{svc, secureCookie, auth}
 	mux := http.NewServeMux()
 	open := func(pattern string, fn handler) { mux.HandleFunc(pattern, h.wrap(fn)) }
 	on := func(pattern string, fn authed) {
 		open(pattern, func(w http.ResponseWriter, r *http.Request) (any, error) {
-			c, err := r.Cookie(cookieName)
-			if err != nil {
-				return nil, &service.Error{Code: service.CodeUnauthorized, Message: "ログインしてください"}
-			}
-			a, err := svc.Authenticate(r.Context(), c.Value)
+			a, err := h.actor(r)
 			if err != nil {
 				return nil, err
 			}
@@ -51,7 +49,7 @@ func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })
 	open("GET /api/status", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		need, err := svc.NeedsSetup(r.Context())
-		return map[string]bool{"needsSetup": need}, err
+		return map[string]any{"needsSetup": need, "auth": auth.methods()}, err
 	})
 	open("POST /api/setup", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		in, err := body[struct{ Token, Email, DisplayName, Password string }](r)
@@ -62,6 +60,17 @@ func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
 	})
 	open("POST /api/login", h.login)
 	open("POST /api/logout", h.logout)
+	open("POST /api/auth/ad", h.loginAD)
+	open("POST /api/auth/ad/link", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		a, err := h.actor(r)
+		if err != nil {
+			return nil, err
+		}
+		return h.linkAD(w, r, a)
+	})
+	open("POST /api/auth/oidc", h.startOIDC)
+	mux.HandleFunc("GET "+extauth.CallbackPath, h.finishOIDC)
+	on("GET /api/me/logins", func(r *http.Request, a service.Actor) (any, error) { return svc.Logins(r.Context(), a) })
 	on("GET /api/me", func(_ *http.Request, a service.Actor) (any, error) { return a, nil })
 	on("PUT /api/me/password", func(r *http.Request, a service.Actor) (any, error) {
 		in, err := body[struct{ Current, Next string }](r)
@@ -87,6 +96,9 @@ func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
 			return nil, err
 		}
 		return nil, svc.UpdateUser(r.Context(), a, r.PathValue("id"), in)
+	})
+	on("DELETE /api/admin/users/{id}/logins/{provider}", func(r *http.Request, a service.Actor) (any, error) {
+		return nil, svc.Unlink(r.Context(), a, r.PathValue("id"), r.PathValue("provider"))
 	})
 	on("GET /api/admin/roles", func(r *http.Request, a service.Actor) (any, error) { return svc.ListRoles(r.Context(), a) })
 	saveRole := func(r *http.Request, a service.Actor) (any, error) {
@@ -463,6 +475,16 @@ var statusOf = map[string]int{
 	service.CodeInvalid: http.StatusBadRequest, service.CodeUnauthorized: http.StatusUnauthorized,
 	service.CodeForbidden: http.StatusForbidden, service.CodeNotFound: http.StatusNotFound,
 	service.CodeConflict: http.StatusConflict, service.CodeRateLimited: http.StatusTooManyRequests,
+	service.CodeUnavailable: http.StatusBadGateway,
+}
+
+// actor はログイン中の利用者を返す。
+func (h *api) actor(r *http.Request) (service.Actor, error) {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return service.Actor{}, &service.Error{Code: service.CodeUnauthorized, Message: "ログインしてください"}
+	}
+	return h.svc.Authenticate(r.Context(), c.Value)
 }
 
 func (h *api) wrap(fn handler) http.HandlerFunc {

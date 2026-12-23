@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cool0707/leaf-base/internal/extauth"
 	"github.com/cool0707/leaf-base/internal/httpapi"
 	"github.com/cool0707/leaf-base/internal/service"
 	"github.com/cool0707/leaf-base/internal/store"
@@ -29,6 +30,7 @@ type config struct {
 	secureCookie          bool
 	logFile               string
 	backupEvery           time.Duration
+	auth                  httpapi.Auth
 	service.Options
 }
 
@@ -52,6 +54,7 @@ func parseConfig(args []string) (c config, err error) {
 	f.StringVar(&c.tlsCert, "tls-cert", env("LEAF_TLS_CERT", ""), "サーバー証明書のPEMファイル (LEAF_TLS_CERT)")
 	f.StringVar(&c.tlsKey, "tls-key", env("LEAF_TLS_KEY", ""), "秘密鍵のPEMファイル (LEAF_TLS_KEY)")
 	f.BoolVar(&c.secureCookie, "secure-cookie", secure, "リバースプロキシでHTTPSを終端する場合に指定 (LEAF_SECURE_COOKIE)")
+	authFile := f.String("auth-config", env("LEAF_AUTH_CONFIG", ""), "社内の認証基盤(OIDC・Active Directory)でログインするための設定ファイル (LEAF_AUTH_CONFIG)")
 	f.StringVar(&c.logFile, "log-file", env("LEAF_LOG_FILE", ""), "ログファイル。省略時は標準エラー出力 (LEAF_LOG_FILE)")
 	f.DurationVar(&c.backupEvery, "backup-interval", every, "定期バックアップの間隔。0 で無効 (LEAF_BACKUP_INTERVAL)")
 	f.IntVar(&c.BackupKeep, "backup-keep", keep, "バックアップの保持世代数 (LEAF_BACKUP_KEEP)")
@@ -71,8 +74,40 @@ func parseConfig(args []string) (c config, err error) {
 	if c.backupEvery < 0 {
 		return c, errors.New("-backup-interval は0以上にしてください")
 	}
+	if *authFile != "" {
+		if err := c.loadAuth(*authFile); err != nil {
+			return c, err
+		}
+	}
 	c.DataDir, err = filepath.Abs(c.DataDir)
 	return c, err
+}
+
+func (c *config) loadAuth(path string) error {
+	a, err := extauth.Load(path)
+	if err != nil {
+		return err
+	}
+	c.NewUserRoles = a.NewUserRoles
+	if a.OIDC != nil {
+		if c.auth.OIDC, err = extauth.NewOIDC(*a.OIDC, a.PublicURL); err != nil {
+			return err
+		}
+		c.auth.OIDCLabel, c.auth.PublicURL = a.OIDC.Label, a.PublicURL
+	}
+	if a.AD != nil {
+		if c.tlsCert == "" && !c.secureCookie { // 社内共通のパスワードを、平文でネットワークに流さない
+			return errors.New("ad を使うには、HTTPSでの提供が必要です。-tls-cert と -tls-key か、リバースプロキシでHTTPSにする場合は -secure-cookie を指定してください")
+		}
+		ad, err := extauth.NewAD(*a.AD)
+		if err != nil {
+			return err
+		}
+		c.Directory = &service.DirectoryOptions{Directory: ad, MaxFailures: a.AD.MaxFailures,
+			FailureWindow: time.Duration(a.AD.FailureWindowMinutes) * time.Minute}
+		c.auth.ADLabel = a.AD.Label
+	}
+	return nil
 }
 
 func main() {
@@ -121,7 +156,7 @@ func run(ctx context.Context, c config, ready func()) error {
 
 	useTLS := c.tlsCert != ""
 	srv := &http.Server{
-		Handler:           httpapi.New(svc, web.Dist(), useTLS || c.secureCookie),
+		Handler:           httpapi.New(svc, web.Dist(), useTLS || c.secureCookie, c.auth),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		IdleTimeout:       120 * time.Second,

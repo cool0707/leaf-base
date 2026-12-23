@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { call, get, type AppInfo, type Permission, type Role, type User } from './api'
+import { call, get, type AppInfo, type LoginMethod, type Permission, type Role, type User } from './api'
 import { Form, Labeled, Modal, Pending, toast, toastError, useLoad, useSession } from './ui'
 
 const actionLabels: Record<string, string> = { 'record.read': '閲覧', 'branch.write': '閲覧・ブランチで編集', 'record.write': '閲覧・編集', 'branch.merge': '閲覧・ブランチの承認', 'app.manage': 'アプリの管理', 'system.admin': 'システム管理' }
+
+const loginLabels: Record<LoginMethod, string> = { password: 'パスワード', oidc: '会社アカウント(OIDC)', ad: 'Active Directory' }
 
 export function Admin() {
   const { refreshUsers } = useSession()
@@ -19,9 +21,9 @@ export function Admin() {
   return (
     <main className="page">
       <div className="row between"><h1>ユーザー</h1><button className="primary" onClick={() => setUser('new')}>ユーザーを追加</button></div>
-      <table className="plain"><thead><tr><th>表示名</th><th>メールアドレス</th><th>ロール</th><th>状態</th><th /></tr></thead><tbody>
+      <table className="plain"><thead><tr><th>表示名</th><th>メールアドレス</th><th>ロール</th><th>ログイン方法</th><th>状態</th><th /></tr></thead><tbody>
         {users.map(u => <tr key={u.id}><td>{u.displayName}</td><td>{u.email}</td><td>{u.roleIds.map(id => roles.find(r => r.id === id)?.name).join('、')}</td>
-          <td>{u.active ? '有効' : '無効'}</td><td className="row end"><button onClick={() => setUser(u)}>編集</button></td></tr>)}</tbody></table>
+          <td>{u.logins.map(l => loginLabels[l]).join('、') || 'なし'}</td><td>{u.active ? '有効' : '無効'}</td><td className="row end"><button onClick={() => setUser(u)}>編集</button></td></tr>)}</tbody></table>
       <div className="row between"><h1>ロール</h1><button onClick={() => setRole({ id: '', name: '', permissions: [] })}>ロールを追加</button></div>
       <table className="plain"><tbody>{roles.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.permissions.map(p => <span className="chip" key={p.appId + p.action}>{p.action === 'system.admin' ? '' : appName(p.appId) + ': '}{actionLabels[p.action]}</span>)}</td>
         <td className="row end"><button onClick={() => setRole(r)}>編集</button></td></tr>)}</tbody></table>
@@ -37,14 +39,20 @@ export function Admin() {
 
 function UserForm({ user, roles, onClose, saved }: { user?: User; roles: Role[]; onClose: () => void; saved: () => Promise<void> }) {
   const [v, setV] = useState({ email: user?.email ?? '', displayName: user?.displayName ?? '', password: '', active: user?.active ?? true, roleIds: user?.roleIds ?? ['member'] })
+  const linked = user?.logins.filter(l => l !== 'password') ?? []
+  const unlink = async (l: LoginMethod) => {
+    if (!confirm(`${user!.displayName} さんの「${loginLabels[l]}」との連携を解除しますか? ログイン中の画面もすべてログアウトします。`)) return
+    try { await call('DELETE', `/admin/users/${user!.id}/logins/${l}`); toast('連携を解除しました'); await saved(); onClose() } catch (e) { toastError(e) }
+  }
   return (
     <Modal title={user ? 'ユーザーを編集' : 'ユーザーを追加'} onClose={onClose}>
       <Form submit="保存" onSubmit={async () => { await call(user ? 'PUT' : 'POST', '/admin/users' + (user ? '/' + user.id : ''), v); await saved(); onClose() }}>
         <Labeled label="表示名" required><input required autoFocus value={v.displayName} onChange={e => setV({ ...v, displayName: e.target.value })} /></Labeled>
         <Labeled label="メールアドレス" required><input type="email" required value={v.email} onChange={e => setV({ ...v, email: e.target.value })} /></Labeled>
-        <Labeled label={user ? 'パスワードの再設定' : '初期パスワード'} hint={user ? '変更しない場合は空のままにします' : '10文字以上'}><input type="password" autoComplete="new-password" minLength={10} required={!user} value={v.password} onChange={e => setV({ ...v, password: e.target.value })} /></Labeled>
+        <Labeled label={user ? 'パスワードの再設定' : '初期パスワード'} hint={!user ? '10文字以上' : user.logins.includes('password') ? '変更しない場合は空のままにします' : '社内アカウントだけでログインしています。設定すると、パスワードでもログインできるようになります'}><input type="password" autoComplete="new-password" minLength={10} required={!user} value={v.password} onChange={e => setV({ ...v, password: e.target.value })} /></Labeled>
         <fieldset><legend>ロール</legend>{roles.map(r => <label className="check" key={r.id}><input type="checkbox" checked={v.roleIds.includes(r.id)}
           onChange={e => setV({ ...v, roleIds: e.target.checked ? [...v.roleIds, r.id] : v.roleIds.filter(x => x !== r.id) })} />{r.name}</label>)}</fieldset>
+        {linked.length > 0 && <fieldset><legend>社内アカウントとの連携</legend>{linked.map(l => <div className="row between" key={l}>{loginLabels[l]}<button type="button" onClick={() => unlink(l)}>解除</button></div>)}</fieldset>}
         {user && <label className="check"><input type="checkbox" checked={v.active} onChange={e => setV({ ...v, active: e.target.checked })} />有効(外すとログインできなくなります)</label>}
       </Form>
     </Modal>

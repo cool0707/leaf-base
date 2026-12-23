@@ -43,7 +43,10 @@ export interface DevBranch {
 }
 export interface RestorePoint { name: string; createdAt: string; kind: 'merge' | 'restore'; branch?: string; bytes: number }
 export interface UserRef { id: string; displayName: string; active: boolean }
-export interface User extends UserRef { email: string; roleIds: string[] }
+export type LoginMethod = 'password' | 'oidc' | 'ad'
+export interface User extends UserRef { email: string; roleIds: string[]; logins: LoginMethod[] }
+/** 社内の認証基盤でのログイン方法。設定されているものだけがある。 */
+export interface AuthMethods { oidc?: { label: string; url: string }; ad?: { label: string } }
 export interface Permission { appId: string; action: string }
 export interface Role { id: string; name: string; permissions: Permission[] }
 export interface Me { id: string; email: string; displayName: string; permissions: Permission[] }

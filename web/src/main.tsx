@@ -1,8 +1,9 @@
 import { StrictMode, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
-import { call, can, get, setUnauthorizedHandler, type AppInfo, type Me, type Notice, type UserRef } from './api'
+import { call, can, get, setUnauthorizedHandler, type AppInfo, type AuthMethods, type Me, type Notice, type UserRef } from './api'
 import { AppPage } from './AppPage'
+import { Login, LoginMethods } from './Login'
 import { Tasks } from './Tasks'
 import './styles.css'
 import { dateTime, Form, go, Labeled, Modal, Pending, SessionContext, toast, toastError, Toasts, useLoad, useSession } from './ui'
@@ -11,10 +12,12 @@ function Root() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'ready' | 'error'>('loading')
   const [me, setMe] = useState<Me>()
   const [users, setUsers] = useState<UserRef[]>([])
+  const [auth, setAuth] = useState<AuthMethods>({})
   const refreshUsers = useCallback(() => { get<UserRef[]>('/users').then(setUsers).catch(toastError) }, [])
   const start = useCallback(async () => {
     try {
-      const { needsSetup } = await get<{ needsSetup: boolean }>('/status')
+      const { needsSetup, auth } = await get<{ needsSetup: boolean; auth: AuthMethods }>('/status')
+      setAuth(auth)
       if (needsSetup) return setState('setup')
       const [m, u] = await Promise.all([get<Me>('/me'), get<UserRef[]>('/users')])
       setMe(m); setUsers(u); setState('ready')
@@ -26,23 +29,10 @@ function Root() {
       {state === 'loading' && <Pending />}
       {state === 'error' && <div className="gate"><p>サーバーに接続できません</p><button onClick={start}>再試行</button></div>}
       {state === 'setup' && <Setup done={() => setState('login')} />}
-      {state === 'login' && <Login done={start} />}
-      {state === 'ready' && me && <SessionContext value={{ me, users, refreshUsers }}><Shell onLogout={() => setState('login')} /></SessionContext>}
+      {state === 'login' && <Login auth={auth} done={start} />}
+      {state === 'ready' && me && <SessionContext value={{ me, users, refreshUsers }}><Shell auth={auth} onLogout={() => setState('login')} /></SessionContext>}
       <Toasts />
     </>
-  )
-}
-
-function Login({ done }: { done: () => Promise<void> }) {
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  return (
-    <div className="gate"><h1>leaf-base</h1>
-      <Form submit="ログイン" onSubmit={async () => { await call('POST', '/login', { email, password }); await done() }}>
-        <Labeled label="メールアドレス"><input type="email" autoComplete="username" required autoFocus value={email} onChange={e => setEmail(e.target.value)} /></Labeled>
-        <Labeled label="パスワード"><input type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} /></Labeled>
-      </Form>
-    </div>
   )
 }
 
@@ -63,10 +53,11 @@ function Setup({ done }: { done: () => void }) {
 
 const readRoute = () => location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
 
-function Shell({ onLogout }: { onLogout: () => void }) {
+function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) {
   const { me } = useSession()
   const [route, setRoute] = useState(readRoute)
   const [changing, setChanging] = useState(false)
+  const [linking, setLinking] = useState(false)
   useEffect(() => {
     const on = () => setRoute(readRoute())
     addEventListener('hashchange', on)
@@ -81,11 +72,13 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           {can(me, 'system.admin') && <a href="#/admin" aria-current={page === 'admin' ? 'page' : undefined}>管理</a>}</nav>
         <Notifications />
         <Menu label={me.displayName}><div>
+          {(auth.oidc || auth.ad) && <button onClick={() => setLinking(true)}>ログイン方法</button>}
           <button onClick={() => setChanging(true)}>パスワード変更</button>
           <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></Menu>
       </header>
       {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'admin' ? <Admin /> : <Home />}
       {changing && <PasswordModal onClose={() => setChanging(false)} />}
+      {linking && <LoginMethods auth={auth} onClose={() => setLinking(false)} />}
     </div>
   )
 }

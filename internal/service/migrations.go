@@ -99,6 +99,17 @@ CREATE TABLE app_branches (
   closed_at TEXT
 ) STRICT;
 CREATE INDEX app_branches_app ON app_branches(app_id, status);
+`, `
+-- 社内の認証基盤(OIDC・AD)のアカウントと利用者の対応。これだけを使う利用者の password_hash は空にする。
+CREATE TABLE identities (
+  provider TEXT NOT NULL CHECK (provider IN ('oidc','ad')),
+  issuer TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (provider, issuer, subject),
+  UNIQUE (user_id, provider)
+) STRICT;
 `}
 
 var appMigrations = []string{`

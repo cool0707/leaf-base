@@ -34,6 +34,7 @@ const (
 	CodeNotFound     = "not_found"
 	CodeConflict     = "conflict"
 	CodeRateLimited  = "rate_limited"
+	CodeUnavailable  = "unavailable" // 外部の認証サーバーなどに接続できない
 )
 
 func fail(code, format string, a ...any) error {
@@ -46,6 +47,9 @@ type Options struct {
 	DataDir      string
 	BackupKeep   int    // 保持世代数
 	BackupCopyTo string // 完成したバックアップの複製先(任意)
+
+	Directory    *DirectoryOptions // 社内のIDとパスワードでのログイン(任意)
+	NewUserRoles []string          // 社内アカウントで初めてログインした人に付けるロール名
 }
 
 type Service struct {
@@ -55,12 +59,13 @@ type Service struct {
 	mu   sync.RWMutex
 	apps map[string]*store.DB // キーは「アプリID」(本番)か「アプリID@ブランチID」(開発ブランチ)
 
-	setupToken string
-	logins     loginLimiter
-	hashSlots  chan struct{}
-	wake       chan struct{}
-	backupMu   sync.Mutex
-	devMu      sync.Mutex // 開発ブランチの反映と破棄を同時に行わない
+	setupToken     string
+	logins         loginLimiter
+	directoryFails lockGuard
+	hashSlots      chan struct{}
+	wake           chan struct{}
+	backupMu       sync.Mutex
+	devMu          sync.Mutex // 開発ブランチの反映と破棄を同時に行わない
 }
 
 // Open はデータディレクトリ内の全DBを開き、マイグレーションを適用する。

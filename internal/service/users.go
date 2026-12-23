@@ -21,6 +21,7 @@ type User struct {
 	UserRef
 	Email     string   `json:"email"`
 	RoleIDs   []string `json:"roleIds"`
+	Logins    []string `json:"logins"` // password / oidc / ad
 	CreatedAt string   `json:"createdAt"`
 }
 
@@ -62,12 +63,13 @@ func (s *Service) ListUsers(ctx context.Context, a Actor) (out []User, err error
 	}
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(r *sql.Rows) (u User, err error) {
-			var roles string
-			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.Email, &u.CreatedAt, &roles)
+			var roles, logins string
+			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.Email, &u.CreatedAt, &roles, &logins)
+			u.Logins = splitLogins(logins)
 			u.RoleIDs = strings.FieldsFunc(roles, func(c rune) bool { return c == ',' })
 			return
 		}, `SELECT id, display_name, status = 'active', email, created_at,
-			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id), '') FROM users u ORDER BY display_name, id`)
+			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id), ''), `+loginsSQL+` FROM users u ORDER BY display_name, id`)
 		return err
 	})
 	return

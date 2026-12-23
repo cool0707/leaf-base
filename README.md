@@ -2,7 +2,7 @@
 
 社内サーバー1台で動くノーコードデータ管理ツールです。実行ファイル1つとデータディレクトリ1つだけで動作し、外部のDBサーバーやインターネット接続は不要です。
 
-設計は [docs/requirements.md](docs/requirements.md) を参照してください。フェーズ1(メタデータ駆動CRUD)、フェーズ2(データブランチ)、フェーズ3(アプリ構造の開発ブランチ)を実装しています。
+設計は [docs/requirements.md](docs/requirements.md) を参照してください。フェーズ1(メタデータ駆動CRUD)、フェーズ2(データブランチ)、フェーズ3(アプリ構造の開発ブランチ)と、社内アカウント(OIDC・Active Directory)でのログインを実装しています。
 
 ## ビルド
 
@@ -28,6 +28,7 @@ bin/leaf-base -data ./data -addr :8080
 | `-addr` | `LEAF_ADDR` | `:8080` | 待受アドレス |
 | `-tls-cert` / `-tls-key` | `LEAF_TLS_CERT` / `LEAF_TLS_KEY` | | HTTPS で提供する場合の証明書と秘密鍵(PEM) |
 | `-secure-cookie` | `LEAF_SECURE_COOKIE` | `false` | リバースプロキシで HTTPS を終端する場合に指定 |
+| `-auth-config` | `LEAF_AUTH_CONFIG` | | 社内アカウントでログインするための設定ファイル([後述](#社内アカウントでのログイン)) |
 | `-log-file` | `LEAF_LOG_FILE` | 標準エラー出力 | ログファイル。10MBごとに切り替え、5世代残す |
 | `-backup-interval` | `LEAF_BACKUP_INTERVAL` | `24h` | 定期バックアップの間隔。`0` で無効 |
 | `-backup-keep` | `LEAF_BACKUP_KEEP` | `7` | 保持世代数 |
@@ -58,6 +59,48 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
+## 社内アカウントでのログイン
+
+設定ファイル(JSON)を作り、`-auth-config` で指定します。`oidc` と `ad` は片方だけでも使えます。OIDCのクライアントシークレットが入るため、leaf-base を実行するユーザーだけが読めるようにしてください。
+
+```json
+{
+  "publicUrl": "https://leaf.corp.example",
+  "newUserRoles": ["一般"],
+  "oidc": {
+    "issuer": "https://idp.corp.example/realms/corp",
+    "clientId": "leaf-base",
+    "clientSecret": "..."
+  },
+  "ad": {
+    "urls": ["ldaps://dc1.corp.example", "ldaps://dc2.corp.example"],
+    "domain": "CORP",
+    "requiredGroup": "CN=leaf-users,OU=Groups,DC=corp,DC=example"
+  }
+}
+```
+
+| 項目 | 内容 |
+| --- | --- |
+| `publicUrl` | 利用者がブラウザで開くアドレス。`oidc` を使う場合に必須 |
+| `newUserRoles` | 初めてログインした人に付けるロール名。省略すると何も付かず、管理者がロールを付けるまでアプリは見えない。システム管理の権限を含むロールは付かない |
+| `oidc.issuer` | 認証サーバーの発行元URL。Entra ID は `https://login.microsoftonline.com/<テナントID>/v2.0` |
+| `oidc.clientId` / `clientSecret` | 認証サーバーに登録したクライアント。戻り先URLには `<publicUrl>/api/auth/oidc/callback` を登録する |
+| `oidc.scopes` | 省略時は `openid` `profile` `email` |
+| `ad.urls` | ドメインコントローラー。`ldaps://` のみ。先頭から順に接続する |
+| `ad.domain` | NetBIOSドメイン名(`CORP\alice` の `CORP`)。`whoami` コマンドで確認できる |
+| `ad.requiredGroup` | 利用を許可するグループの識別名(任意)。入れ子のグループも対象。`Domain Users` などのプライマリグループは指定できない |
+| `ad.maxFailures` / `failureWindowMinutes` | 失敗が続いた人の受付を止める回数(既定3)と、回数が0に戻るまでの分数(既定30)。**回数はADのロックのしきい値より少なく、分数はADの「ロックアウト カウンターのリセット」以上にする** |
+| `oidc.label` / `ad.label` | ログイン画面での表示名 |
+| `oidc.caFile` / `ad.caFile` | 社内の認証局の証明書(PEM)。OSに登録済みなら不要 |
+
+- `ad` を使うには、leaf-base 自体も HTTPS で提供する必要があります(`-tls-cert` / `-tls-key`、またはリバースプロキシと `-secure-cookie`)。
+- サーバーのAD参加や、検索用のサービスアカウントは不要です。Windowsのパスワードは確認に使うだけで、保存もログ出力もしません。
+- 誰が利用できるかは、OIDCでは認証サーバー側で制限してください。
+- 既に leaf-base のユーザーがいる人は、いつものパスワードでログインし、右上のメニューの「ログイン方法」から連携します。同じメールアドレスでも、自動では引き継ぎません。連携後は、管理者を除いて leaf-base のパスワードは使えなくなります。
+- 認証サーバーが止まったときのため、最初の管理者のパスワードは残しておいてください。
+- 社内アカウントでのログインは12時間で切れます。社内アカウントを止めた人をすぐに締め出すには、leaf-base の管理画面でも無効にしてください。
+
 ## バックアップと復元
 
 バックアップは `<データディレクトリ>/backups/<UTC日時>/` に作られます。稼働中の `.db` ファイルを直接コピーしないでください。
@@ -67,6 +110,8 @@ WantedBy=multi-user.target
 開発ブランチを本番に反映すると、直前の状態が復元ポイントとして保存されます。1つのアプリだけを戻す場合は、画面の「開発ブランチ」にある復元ポイントから、停止せずに戻せます。
 
 ## 開発
+
+ADのテストは、環境変数 `LEAF_TEST_AD_URL` と `LEAF_TEST_AD_CA` を指定したときだけ動きます。必要な利用者は `internal/extauth/extauth_test.go` を参照してください。
 
 ```sh
 go run ./cmd/leaf-base        # API サーバー (:8080)

@@ -71,3 +71,4 @@ textarea { width: 100%; resize: vertical } :focus-visible { outline: 2px solid v
   .branchbar { flex-wrap: nowrap; height: 38px; flex: none; white-space: nowrap } .branchbar strong { overflow: hidden; text-overflow: ellipsis } .branchbar ~ .drawer { top: 77px }
 }
 .plain .link { color: var(--accent); text-decoration: underline }
+.gate form .row.end button { width: 100% } .gate .or { margin: 0; text-align: center } .gate > button.link { align-self: center; color: var(--accent) } .modal > section { padding: 14px 18px; border-top: 1px solid var(--line); margin-top: 14px } .modal > section h2 { margin: 0 0 8px; font-size: 1em }

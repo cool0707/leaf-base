@@ -20,7 +20,7 @@ func TestHTTPFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	srv := httptest.NewServer(New(svc, fstest.MapFS{"index.html": {Data: []byte("<html>")}}, false))
+	srv := httptest.NewServer(New(svc, fstest.MapFS{"index.html": {Data: []byte("<html>")}}, false, Auth{}))
 	defer srv.Close()
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}

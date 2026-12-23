@@ -224,7 +224,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (string, er
 	err := s.core.Read(ctx, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, "SELECT id, password_hash FROM users WHERE email = ? AND status = 'active'", key).Scan(&id, &hash)
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && hash == "" { // 社内アカウントだけの利用者には、パスワードがない
 		s.hash(password[:min(len(password), 1024)], make([]byte, 16)) // 応答時間から利用者の有無を推測させない
 		return "", fail(CodeUnauthorized, "メールアドレスまたはパスワードが違います")
 	}
@@ -235,16 +235,22 @@ func (s *Service) Login(ctx context.Context, email, password string) (string, er
 		return "", fail(CodeUnauthorized, "メールアドレスまたはパスワードが違います")
 	}
 	s.logins.succeed(key)
-	token := rand.Text()
-	return token, s.core.Write(ctx, func(tx *sql.Tx) error {
-		now := time.Now()
-		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at < ?", store.Time(now)); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sessions VALUES (?,?,?,?)",
-			tokenHash(token), id, store.Time(now), store.Time(now.Add(SessionTTL)))
+	var token string
+	err = s.core.Write(ctx, func(tx *sql.Tx) (err error) {
+		token, err = newSession(ctx, tx, id, SessionTTL)
 		return err
 	})
+	return token, err
+}
+
+func newSession(ctx context.Context, tx *sql.Tx, userID string, ttl time.Duration) (string, error) {
+	token, now := rand.Text(), time.Now()
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at < ?", store.Time(now)); err != nil {
+		return "", err
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO sessions VALUES (?,?,?,?)",
+		tokenHash(token), userID, store.Time(now), store.Time(now.Add(ttl)))
+	return token, err
 }
 
 func (s *Service) Logout(ctx context.Context, token string) error {
@@ -288,6 +294,9 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, current, next str
 		return tx.QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", a.ID).Scan(&old)
 	}); err != nil {
 		return err
+	}
+	if old == "" {
+		return invalid("社内アカウントでログインしているため、変更するパスワードはありません")
 	}
 	if !s.checkPassword(old, current) {
 		return invalid("現在のパスワードが違います")
