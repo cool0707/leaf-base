@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { call, get, type AppInfo, type Permission, type Role, type User } from './api'
 import { Form, Labeled, Modal, Pending, toast, toastError, useLoad, useSession } from './ui'
 
-const actionLabels: Record<string, string> = { 'record.read': '閲覧', 'record.write': '閲覧・編集', 'app.manage': 'アプリの管理', 'system.admin': 'システム管理' }
+const actionLabels: Record<string, string> = { 'record.read': '閲覧', 'branch.write': '閲覧・ブランチで編集', 'record.write': '閲覧・編集', 'branch.merge': '閲覧・ブランチの承認', 'app.manage': 'アプリの管理', 'system.admin': 'システム管理' }
 
 export function Admin() {
   const { refreshUsers } = useSession()

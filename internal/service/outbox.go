@@ -17,12 +17,18 @@ import (
 // ワーカーが core.db へ反映する。途中で落ちて再送しても processed_events により二重に反映しない。
 
 const (
-	eventRecordAssigned = "record.assigned"
-	maxAttempts         = 20
+	eventRecordAssigned  = "record.assigned"
+	eventBranchSubmitted = "branch.submitted"
+	eventBranchReturned  = "branch.returned"
+	eventBranchMerged    = "branch.merged"
+	maxAttempts          = 20
 )
 
-type assignedPayload struct {
-	RecipientID string `json:"recipientId"`
+// eventPayload は通知の内容。宛先は RecipientID か、ApproversOf のアプリでブランチを承認できる全員。
+type eventPayload struct {
+	RecipientID string `json:"recipientId,omitempty"`
+	ApproversOf string `json:"approversOf,omitempty"`
+	ActorID     string `json:"actorId,omitempty"` // 承認者全員に送るとき、本人を除くために使う
 	Title       string `json:"title"`
 	Body        string `json:"body"`
 	LinkURL     string `json:"linkUrl"`
@@ -43,17 +49,32 @@ func enqueueAssignments(ctx context.Context, tx *sql.Tx, a Actor, appID string, 
 				title, _ = before[tf.ID].(string)
 			}
 		}
-		b, err := json.Marshal(assignedPayload{to, fmt.Sprintf("%sさんがあなたを「%s」に設定しました", a.Name, f.Label),
-			o.Label + " " + title, "#/apps/" + appID + "/" + o.ID + "/" + recordID})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO outbox (event_id,event_type,payload,created_at) VALUES (?,?,?,?)",
-			newID(), eventRecordAssigned, string(b), store.Now()); err != nil {
+		if err := enqueue(ctx, tx, eventRecordAssigned, eventPayload{RecipientID: to,
+			Title:   fmt.Sprintf("%sさんがあなたを「%s」に設定しました", a.Name, f.Label),
+			Body:    o.Label + " " + title,
+			LinkURL: "#/apps/" + appID + "/" + o.ID + "/" + recordID}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func enqueue(ctx context.Context, tx *sql.Tx, event string, p eventPayload) error {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO outbox (event_id,event_type,payload,created_at) VALUES (?,?,?,?)",
+		newID(), event, string(b), store.Now())
+	return err
+}
+
+// approvers はブランチを承認できる有効なユーザー。
+func approvers(ctx context.Context, tx *sql.Tx, appID, except string) ([]string, error) {
+	return stringList(ctx, tx, `SELECT DISTINCT u.id FROM users u JOIN user_roles r ON r.user_id = u.id
+		JOIN permissions p ON p.role_id = r.role_id
+		WHERE u.status = 'active' AND u.id <> ? AND p.app_id IN ('*', ?) AND p.action IN (?,?,?)`,
+		except, appID, ActionSystemAdmin, ActionAppManage, ActionBranchMerge)
 }
 
 // Wake は outbox に新しいイベントがあるかもしれないことをワーカーに知らせる。
@@ -145,12 +166,23 @@ func (s *Service) applyEvent(ctx context.Context, e outboxEvent) error {
 			return err // 反映済み
 		}
 		switch e.eventType {
-		case eventRecordAssigned:
-			var p assignedPayload
+		case eventRecordAssigned, eventBranchSubmitted, eventBranchReturned, eventBranchMerged:
+			var p eventPayload
 			if err := json.Unmarshal([]byte(e.raw), &p); err != nil {
 				return err
 			}
-			return insertNotification(ctx, tx, p.RecipientID, e.eventType, p.Title, p.Body, p.LinkURL)
+			to := []string{p.RecipientID}
+			if p.ApproversOf != "" {
+				if to, err = approvers(ctx, tx, p.ApproversOf, p.ActorID); err != nil {
+					return err
+				}
+			}
+			for _, id := range to {
+				if err := insertNotification(ctx, tx, id, e.eventType, p.Title, p.Body, p.LinkURL); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		return fmt.Errorf("unknown event type %q", e.eventType)
 	})

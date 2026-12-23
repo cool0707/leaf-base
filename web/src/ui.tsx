@@ -9,6 +9,9 @@ export const useUserName = () => {
   return (id: string | null | undefined) => users.find(u => u.id === id)?.displayName ?? (id ? '不明なユーザー' : '')
 }
 
+/** 表示中のデータブランチ。同じテーブルへの参照を選ぶとき、ブランチ内の行も候補に出すために使う。 */
+export const BranchContext = createContext<{ objectId: string; branchId: string } | null>(null)
+
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 let pushToast: (text: string, error: boolean) => void = () => {}

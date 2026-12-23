@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,11 +25,21 @@ const (
 	ActionSystemAdmin = "system.admin" // すべての操作
 	ActionAppManage   = "app.manage"   // アプリの構造変更(レコード操作を含む)
 	ActionRecordRead  = "record.read"
-	ActionRecordWrite = "record.write"
+	ActionRecordWrite = "record.write" // 本番レコードの編集(ブランチでの編集を含む)
+	ActionBranchWrite = "branch.write" // データブランチでの編集。本番は変更できない
+	ActionBranchMerge = "branch.merge" // データブランチの承認と本番反映
 
 	SessionTTL        = 14 * 24 * time.Hour
 	minPasswordLength = 10
 )
+
+// implied は、ある権限が含む他の権限。
+var implied = map[string][]string{
+	ActionAppManage:   {ActionRecordRead, ActionRecordWrite, ActionBranchWrite, ActionBranchMerge},
+	ActionRecordWrite: {ActionRecordRead, ActionBranchWrite},
+	ActionBranchWrite: {ActionRecordRead},
+	ActionBranchMerge: {ActionRecordRead},
+}
 
 type Permission struct {
 	AppID  string `json:"appId"` // "*" は全アプリ
@@ -50,13 +61,7 @@ func (a Actor) Can(action, appID string) bool {
 		if p.Action == ActionSystemAdmin {
 			return true
 		}
-		if p.AppID != "*" && p.AppID != appID {
-			continue
-		}
-		switch {
-		case p.Action == action,
-			p.Action == ActionAppManage && (action == ActionRecordRead || action == ActionRecordWrite),
-			p.Action == ActionRecordWrite && action == ActionRecordRead:
+		if (p.AppID == "*" || p.AppID == appID) && (p.Action == action || slices.Contains(implied[p.Action], action)) {
 			return true
 		}
 	}

@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { call, get, type AppInfo, type Schema } from './api'
+import { BranchList, BranchPage } from './Branches'
 import { Grid } from './Grid'
 import { SchemaEditor } from './SchemaEditor'
 import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad } from './ui'
 
-export function AppPage({ appId, objectId, sub }: { appId: string; objectId?: string; sub?: string }) {
+export function AppPage({ appId, objectId: target, sub }: { appId: string; objectId?: string; sub?: string }) {
+  const [objectId, branchId] = (target ?? '').split('~') // ブランチは「テーブルID~ブランチID」で表す
   const { data, error, reload } = useLoad(async () => {
     const [apps, schema] = await Promise.all([get<AppInfo[]>('/apps'), get<Schema>(`/apps/${appId}/schema`)])
     return { app: apps.find(a => a.id === appId)!, schema }
@@ -23,7 +25,9 @@ export function AppPage({ appId, objectId, sub }: { appId: string; objectId?: st
       <main>
         {!object ? <div className="empty">{objectId ? 'テーブルが見つかりません' : app.canManage ? '「テーブルを追加」から始めてください' : 'テーブルがまだありません'}</div>
           : sub === 'settings' && app.canManage ? <SchemaEditor key={object.id} appId={appId} object={object} schema={schema} reload={reload} />
-            : <Grid key={object.id} app={app} object={object} schema={schema} recordId={sub === 'settings' ? undefined : sub} reloadSchema={reload} />}
+            : branchId ? <BranchPage key={branchId} app={app} object={object} schema={schema} branchId={branchId} sub={sub} reloadSchema={reload} />
+              : sub === 'branches' ? <BranchList key={object.id} app={app} object={object} />
+                : <Grid key={object.id} app={app} object={object} schema={schema} recordId={sub === 'settings' ? undefined : sub} reloadSchema={reload} />}
       </main>
       {dialog === 'object' && <NameModal title="テーブルを追加" label="テーブル名" onClose={() => setDialog(undefined)} save={async (label, description) => {
         const { id } = await call<{ id: string }>('POST', `/apps/${appId}/objects`, { label, description })

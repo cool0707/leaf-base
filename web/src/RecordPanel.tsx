@@ -1,21 +1,23 @@
 import { useEffect, useState } from 'react'
-import { ApiError, call, get, type AppInfo, type Change, type Obj, type Rec, type RecPage, type Schema, type Task, type Values } from './api'
+import { ApiError, call, get, type AppInfo, type Branch, type Change, type Obj, type Rec, type RecPage, type Schema, type Task, type Values } from './api'
 import { publish, recordTabs, Slot } from './extensions'
 import { Display, FieldInput, normalize, same } from './fields'
 import { TaskForm, TaskList } from './Tasks'
 import { dateTime, go, message, Pending, toast, toastError, useLoad, useUserName } from './ui'
 
-interface Props { app: AppInfo; object: Obj; schema: Schema; recordId?: string; onClose: () => void; onSaved: () => void }
+interface Props { app: AppInfo; object: Obj; schema: Schema; recordId?: string; branch?: Branch; editable: boolean; onClose: () => void; onSaved: () => void }
 
-export function RecordPanel({ app, object, recordId, onClose, onSaved }: Props) {
+export function RecordPanel({ app, object, recordId, branch, editable, onClose, onSaved }: Props) {
+  const param = branch ? `branch=${branch.id}` : ''
   const base = `/apps/${app.id}/objects/${object.id}/records`
-  const { data, error, reload } = useLoad(async () => (recordId ? get<RecPage>(`${base}/${recordId}`) : null), [base, recordId])
+  const { data, error, reload } = useLoad(async () => (recordId ? get<RecPage>(`${base}/${recordId}?${param}`) : null), [base, recordId, param])
   const [tab, setTab] = useState('detail')
   const [dirty, setDirty] = useState(false)
   const close = () => { if (!dirty || confirm('保存していない変更があります。閉じますか？')) onClose() }
   const rec = data?.records[0]
   const ready = !recordId || !!rec
-  const tabs = [{ id: 'detail', label: '詳細' }, { id: 'history', label: '履歴' }, { id: 'tasks', label: 'タスク' }, ...recordTabs]
+  const tabs = [{ id: 'detail', label: '詳細' }, ...(rec?.action === 'CREATE' ? [] : [{ id: 'history', label: branch ? '本番の履歴' : '履歴' }]),
+    ...(branch ? [] : [{ id: 'tasks', label: 'タスク' }, ...recordTabs])]
   const custom = recordTabs.find(t => t.id === tab)
   return (
     <aside className="drawer" aria-label="レコードの詳細" onKeyDown={e => { if (e.key === 'Escape') close() }}>
@@ -27,9 +29,14 @@ export function RecordPanel({ app, object, recordId, onClose, onSaved }: Props) 
         {!ready ? <Pending error={error} /> : <>
           {/* タブを移っても入力中の内容を失わないよう、隠すだけにする */}
           <div hidden={tab !== 'detail'}>
-            <Editor key={rec?.version ?? 0} app={app} object={object} rec={rec} refs={data?.refs ?? {}} base={base} setDirty={setDirty} reload={reload}
-              saved={async id => { onSaved(); if (recordId) await reload(); else go(`/apps/${app.id}/${object.id}/${id}`) }}
+            <Editor key={`${rec?.version}${rec?.action}`} param={param} editable={editable && rec?.action !== 'DELETE'} app={app} object={object} rec={rec} refs={data?.refs ?? {}} base={base} setDirty={setDirty} reload={reload}
+              saved={async id => { onSaved(); if (recordId) await reload(); else go(`/apps/${app.id}/${object.id}${branch ? '~' + branch.id : ''}/${id}`) }}
               deleted={() => { onSaved(); onClose() }} />
+            {branch && rec?.action && <div className="notice change"><span>{{ CREATE: 'このブランチで追加', UPDATE: 'このブランチで変更', DELETE: 'このブランチで削除予定' }[rec.action]}</span>
+              {editable && <button onClick={() => {
+                if (confirm('このレコードへの変更を取り消しますか？')) call('DELETE', `/apps/${app.id}/objects/${object.id}/branches/${branch.id}/changes/${rec.id}`)
+                  .then(() => { toast('変更を取り消しました'); onSaved(); if (rec.action === 'CREATE') onClose(); else return reload() }).catch(toastError)
+              }}>変更を取り消す</button>}</div>}
           </div>
           {rec && tab === 'history' && <History key={rec.version} url={`${base}/${rec.id}/history`} object={object} refs={data?.refs ?? {}} />}
           {rec && tab === 'tasks' && <RecordTasks app={app} object={object} rec={rec} url={`${base}/${rec.id}/tasks`} />}
@@ -40,8 +47,8 @@ export function RecordPanel({ app, object, recordId, onClose, onSaved }: Props) 
   )
 }
 
-function Editor({ app, object, rec, refs, base, setDirty, reload, saved, deleted }: {
-  app: AppInfo; object: Obj; rec?: Rec; refs: Record<string, string>; base: string
+function Editor({ app, object, rec, refs, base, param, editable, setDirty, reload, saved, deleted }: {
+  app: AppInfo; object: Obj; rec?: Rec; refs: Record<string, string>; base: string; param: string; editable: boolean
   setDirty: (d: boolean) => void; reload: () => Promise<void>; saved: (id: string) => Promise<void>; deleted: () => void
 }) {
   const [values, setValues] = useState<Values>(rec?.values ?? {})
@@ -60,8 +67,8 @@ function Editor({ app, object, rec, refs, base, setDirty, reload, saved, deleted
       const payload: Values = Object.fromEntries(changed.map(f => [f.id, normalize(values[f.id])]))
       const e = await publish('record.beforeSave', { appId: app.id, object, record: rec, values: payload, errors: {} })
       if (Object.keys(e.errors).length) throw new ApiError('invalid', '入力内容を確認してください', e.errors)
-      const id = rec ? (await call('PATCH', `${base}/${rec.id}`, { version: rec.version, values: e.values }), rec.id)
-        : (await call<{ id: string }>('POST', base, { values: e.values })).id
+      const id = rec ? (await call('PATCH', `${base}/${rec.id}?${param}`, { version: rec.version, values: e.values }), rec.id)
+        : (await call<{ id: string }>('POST', `${base}?${param}`, { values: e.values })).id
       toast('保存しました'); setDirty(false)
       void publish('record.afterSave', { appId: app.id, object, recordId: id })
       await saved(id)
@@ -79,15 +86,15 @@ function Editor({ app, object, rec, refs, base, setDirty, reload, saved, deleted
     <form className="stack" onSubmit={e => { e.preventDefault(); void save() }}>
       {object.fields.length === 0 && <p className="muted">項目がありません</p>}
       {object.fields.map(f => <div className="field" key={f.id}><span>{f.label}{f.required && <em className="req">必須</em>}</span>
-        {app.canWrite ? <FieldInput appId={app.id} field={f} value={values[f.id]} refs={refs} invalid={!!errors[f.id]} onChange={v => change(f.id, v)} />
+        {editable ? <FieldInput appId={app.id} field={f} value={values[f.id]} refs={refs} invalid={!!errors[f.id]} onChange={v => change(f.id, v)} />
           : <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} /></div>}
         {errors[f.id] && <small className="err" role="alert">{errors[f.id]}</small>}</div>)}
       {rec && <small className="muted">作成 {dateTime(rec.createdAt)} {nameOf(rec.createdBy)}<br />更新 {dateTime(rec.updatedAt)} {nameOf(rec.updatedBy)}</small>}
       {failure !== undefined && <div className="notice error" role="alert">{message(failure)}
         {failure instanceof ApiError && failure.code === 'conflict' && rec && <button type="button" onClick={() => { if (confirm('入力中の変更を破棄して、最新の内容を読み込みますか？')) void reload() }}>最新を読み込む</button>}</div>}
-      {app.canWrite && <div className="row end">
+      {editable && <div className="row end">
         {rec && <button type="button" className="danger" onClick={() => {
-          if (confirm('このレコードを削除しますか？')) call('DELETE', `${base}/${rec.id}?version=${rec.version}`).then(() => { toast('削除しました'); deleted() }, toastError)
+          if (confirm('このレコードを削除しますか？')) call('DELETE', `${base}/${rec.id}?version=${rec.version}&${param}`).then(() => { toast('削除しました'); deleted() }, toastError)
         }}>削除</button>}
         <button className="primary" disabled={busy || (!!rec && !dirty)}>保存</button></div>}
     </form>
@@ -100,7 +107,7 @@ function History({ url, object, refs }: { url: string; object: Obj; refs: Record
   const { data, error } = useLoad(() => get<Change[]>(url), [url])
   const nameOf = useUserName()
   if (!data) return <Pending error={error} />
-  return <ol className="history">{data.map(c => <li key={c.seq}><strong>{actions[c.action]}</strong> {nameOf(c.actorId)} <small className="muted">{dateTime(c.createdAt)}</small>
+  return <ol className="history">{data.map(c => <li key={c.seq}><strong>{actions[c.action]}</strong> {nameOf(c.actorId)}{c.branch && <span className="chip">ブランチ: {c.branch}</span>} <small className="muted">{dateTime(c.createdAt)}</small>
     <ul>{object.fields.filter(f => c.changes[f.id]).map(f => <li key={f.id}>{f.label}: {c.action === 'UPDATE' && <><del><Display field={f} value={c.changes[f.id]!.old ?? null} refs={refs} /></del> → </>}
       <Display field={f} value={c.changes[f.id]!.new} refs={refs} /></li>)}</ul></li>)}</ol>
 }

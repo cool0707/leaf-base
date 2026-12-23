@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { ApiError, call, get, type AppInfo, type Field, type Filter, type Obj, type Rec, type RecPage, type Schema, type Sort, type Value, type View } from './api'
+import { ApiError, call, get, type AppInfo, type Branch, type Field, type Filter, type Obj, type Rec, type RecPage, type Schema, type Sort, type Value, type View } from './api'
 import { publish, Slot } from './extensions'
 import { Display, FieldInput, isNumeric, isSortable, normalize, same } from './fields'
+import { BulkEdit } from './Branches'
 import { RecordPanel } from './RecordPanel'
 import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad } from './ui'
 
 const PAGE = 50
 
-interface Props { app: AppInfo; object: Obj; schema: Schema; recordId?: string; reloadSchema: () => Promise<void> }
+interface Props {
+  app: AppInfo; object: Obj; schema: Schema; recordId?: string; reloadSchema: () => Promise<void>
+  branch?: Branch; onChanged?: () => void // データブランチを表示するとき
+}
 
-export function Grid({ app, object, schema, recordId, reloadSchema }: Props) {
+export function Grid({ app, object, schema, recordId, reloadSchema, branch, onChanged }: Props) {
+  const editable = branch ? app.canDraft && branch.status === 'draft' : app.canWrite
   const [viewId, setViewId] = useState('')
   const [filters, setFilters] = useState<Filter[]>([])
   const [sort, setSort] = useState<Sort[]>([])
@@ -17,13 +22,14 @@ export function Grid({ app, object, schema, recordId, reloadSchema }: Props) {
   const [text, setText] = useState('')
   const [search, setSearch] = useState('')
   const [offset, setOffset] = useState(0)
-  const [panel, setPanel] = useState<'filter' | 'columns' | 'view'>()
+  const [panel, setPanel] = useState<'filter' | 'columns' | 'view' | 'bulk'>()
   useEffect(() => { const t = setTimeout(() => { setSearch(text); setOffset(0) }, 300); return () => clearTimeout(t) }, [text])
   useEffect(() => { void publish('list.show', { appId: app.id, object }) }, [app.id, object])
 
   const base = `/apps/${app.id}/objects/${object.id}/records`
-  const query = new URLSearchParams({ limit: String(PAGE), offset: String(offset), q: search, filter: JSON.stringify(filters), sort: JSON.stringify(sort) })
+  const query = new URLSearchParams({ limit: String(PAGE), offset: String(offset), q: search, filter: JSON.stringify(filters), sort: JSON.stringify(sort), ...(branch && { branch: branch.id }) })
   const { data, error, reload, setData } = useLoad(() => get<RecPage>(`${base}?${query}`), [base, query.toString(), schema.version])
+  const changed = () => { void reload(); onChanged?.() }
   // 最後のページの全件が消えたら前のページに戻る
   useEffect(() => { if (data && offset > 0 && offset >= data.total) setOffset(Math.max(0, Math.ceil(data.total / PAGE) - 1) * PAGE) }, [data, offset])
 
@@ -35,7 +41,7 @@ export function Grid({ app, object, schema, recordId, reloadSchema }: Props) {
     const cur = sort[0]?.field === id ? sort[0] : undefined
     setSort(!cur ? [{ field: id }] : !cur.desc ? [{ field: id, desc: true }] : []); setOffset(0)
   }
-  const open = (id?: string) => go(`/apps/${app.id}/${object.id}${id ? '/' + id : ''}`)
+  const open = (id?: string) => go(`/apps/${app.id}/${object.id}${branch && id !== 'settings' ? '~' + branch.id : ''}${id ? '/' + id : ''}`)
 
   const saveCell = async (rec: Rec, field: Field, value: Value): Promise<boolean> => {
     if (same(rec.values[field.id], value)) return true
@@ -43,9 +49,10 @@ export function Grid({ app, object, schema, recordId, reloadSchema }: Props) {
       const values = { [field.id]: normalize(value) }
       const { errors } = await publish('record.beforeSave', { appId: app.id, object, record: rec, values, errors: {} })
       if (Object.keys(errors).length) throw new ApiError('invalid', '', errors)
-      const page = await call<RecPage>('PATCH', `${base}/${rec.id}`, { version: rec.version, values })
+      const page = await call<RecPage>('PATCH', `${base}/${rec.id}${branch ? '?branch=' + branch.id : ''}`, { version: rec.version, values })
       setData(d => d && { ...d, records: d.records.map(r => (r.id === rec.id ? page.records[0]! : r)), refs: { ...d.refs, ...page.refs } })
       void publish('record.afterSave', { appId: app.id, object, recordId: rec.id })
+      onChanged?.()
       return true
     } catch (e) {
       toastError(e)
@@ -67,14 +74,18 @@ export function Grid({ app, object, schema, recordId, reloadSchema }: Props) {
         <input type="search" placeholder="検索" aria-label="検索" value={text} onChange={e => setText(e.target.value)} />
         <span className="grow" />
         <Slot name="list.actions" ctx={{ appId: app.id, object }} />
-        {app.canManage && <button onClick={() => open('settings')}>項目の設定</button>}
-        {app.canWrite && <button className="primary" onClick={() => open('new')}>+ 新規</button>}
+        {!branch && <button onClick={() => open('branches')}>ブランチ</button>}
+        {!branch && app.canManage && <button onClick={() => open('settings')}>項目の設定</button>}
+        {branch && editable && <button disabled={!data?.total} onClick={() => setPanel('bulk')}>一括編集</button>}
+        {editable && <button className="primary" onClick={() => open('new')}>+ 新規</button>}
       </div>
       {panel === 'filter' && <FilterPanel appId={app.id} object={object} refs={data?.refs ?? {}} value={filters} onChange={f => { setFilters(f); setOffset(0) }} />}
       {panel === 'columns' && <div className="panel checks">{object.fields.map(f => <label key={f.id}><input type="checkbox" checked={shown.includes(f)}
         onChange={e => setColumns(object.fields.filter(x => (x === f ? e.target.checked : shown.includes(x))).map(x => x.id))} />{f.label}</label>)}</div>}
       {panel === 'view' && <ViewModal appId={app.id} object={object} view={object.views.find(v => v.id === viewId)} config={{ columns, filters, sort }}
         onClose={() => setPanel(undefined)} done={async id => { await reloadSchema(); setViewId(id); if (!id) applyView(); setPanel(undefined) }} />}
+      {panel === 'bulk' && branch && data && <BulkEdit url={`/apps/${app.id}/objects/${object.id}/branches/${branch.id}/bulk`} appId={app.id} object={object}
+        filters={filters} search={search} total={data.total} onClose={() => setPanel(undefined)} done={changed} />}
       {error !== undefined && <Pending error={error} />}
       {!data ? !error && <Pending /> : <>
         <div className="scroll"><table className="grid">
@@ -83,9 +94,9 @@ export function Grid({ app, object, schema, recordId, reloadSchema }: Props) {
             return <th key={f.id} aria-sort={s ? (s.desc ? 'descending' : 'ascending') : undefined} className={isNumeric(f.type) ? 'num' : ''}>
               {isSortable(f.type) ? <button onClick={() => toggleSort(f.id)}>{f.label}{s && (s.desc ? ' ▼' : ' ▲')}</button> : f.label}</th>
           })}</tr></thead>
-          <tbody>{data.records.map(r => <tr key={r.id} className={r.id === recordId ? 'current' : ''}>
+          <tbody>{data.records.map(r => <tr key={r.id} className={`${r.id === recordId ? 'current' : ''} ${r.action ? 'row-' + r.action.toLowerCase() : ''}`}>
             <td className="open"><button className="icon" aria-label={`${r.title || '無題'}の詳細を開く`} onClick={() => open(r.id)}>⤢</button></td>
-            {shown.map(f => <Cell key={f.id} appId={app.id} field={f} rec={r} refs={data.refs} editable={app.canWrite} save={v => saveCell(r, f, v)} />)}</tr>)}</tbody>
+            {shown.map(f => <Cell key={f.id} appId={app.id} field={f} rec={r} refs={data.refs} editable={editable && r.action !== 'DELETE'} save={v => saveCell(r, f, v)} />)}</tr>)}</tbody>
         </table>
           {data.records.length === 0 && <div className="empty">{filters.length || search ? '条件に合うレコードがありません' : 'レコードはまだありません'}</div>}
         </div>
@@ -94,7 +105,7 @@ export function Grid({ app, object, schema, recordId, reloadSchema }: Props) {
           <button disabled={offset + PAGE >= data.total} onClick={() => setOffset(offset + PAGE)}>次へ</button></div>
       </>}
       {recordId && <RecordPanel key={recordId} app={app} object={object} schema={schema} recordId={recordId === 'new' ? undefined : recordId}
-        onClose={() => open()} onSaved={() => void reload()} />}
+        branch={branch} editable={editable} onClose={() => open()} onSaved={changed} />}
     </>
   )
 }
@@ -133,7 +144,7 @@ function Cell({ appId, field, rec, refs, editable, save }: { appId: string; fiel
     if (e.key === 'Enter' || e.key === 'F2' || (e.key === ' ' && field.type === 'boolean')) { e.preventDefault(); begin() }
   }
   return (
-    <td ref={td} tabIndex={0} className={`cell ${isNumeric(field.type) ? 'num' : ''} ${draft ? 'editing' : ''}`} onKeyDown={onKey}
+    <td ref={td} tabIndex={0} className={`cell ${isNumeric(field.type) ? 'num' : ''} ${draft ? 'editing' : ''} ${rec.changed?.includes(field.id) ? 'changed' : ''}`} onKeyDown={onKey}
       onDoubleClick={field.type === 'boolean' ? undefined : begin} onClick={field.type === 'boolean' ? begin : undefined}
       onBlur={e => { if (draft && !e.currentTarget.contains(e.relatedTarget)) void commit(false) }}>
       {draft ? <div className="editor"><FieldInput autoFocus appId={appId} field={field} value={draft.value} refs={refs} onChange={v => setDraft({ value: v })} /></div>

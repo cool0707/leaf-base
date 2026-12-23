@@ -144,4 +144,34 @@ CREATE TABLE outbox (
   last_error TEXT,
   created_at TEXT NOT NULL
 ) STRICT;
+`, `
+CREATE TABLE data_branches (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  target_table TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','merged','discarded')),
+  base_seq INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  closed_by TEXT,
+  closed_at TEXT
+) STRICT;
+CREATE INDEX data_branches_target ON data_branches(target_table, status);
+-- changes は {フィールドID: {"old": 値, "new": 値}}。SQL で本番の列に重ねるため、値は業務テーブルと同じ格納形式で持つ。
+-- base_seq はこのレコードの競合検知の基準。競合を解消すると、解消した時点まで進める。
+CREATE TABLE data_changesets (
+  id TEXT PRIMARY KEY,
+  branch_id TEXT NOT NULL REFERENCES data_branches(id),
+  record_id TEXT NOT NULL,
+  action_type TEXT NOT NULL CHECK (action_type IN ('CREATE','UPDATE','DELETE')),
+  changes TEXT NOT NULL CHECK (json_valid(changes)),
+  base_seq INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (branch_id, record_id)
+) STRICT;
 `}

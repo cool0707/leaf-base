@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useState } from 'react'
+import { StrictMode, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
 import { call, can, get, setUnauthorizedHandler, type AppInfo, type Me, type Notice, type UserRef } from './api'
@@ -80,14 +80,26 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         <nav><a href="#/tasks" aria-current={page === 'tasks' ? 'page' : undefined}>タスク</a>
           {can(me, 'system.admin') && <a href="#/admin" aria-current={page === 'admin' ? 'page' : undefined}>管理</a>}</nav>
         <Notifications />
-        <details className="menu"><summary>{me.displayName}</summary><div>
+        <Menu label={me.displayName}><div>
           <button onClick={() => setChanging(true)}>パスワード変更</button>
-          <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></details>
+          <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></Menu>
       </header>
       {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'admin' ? <Admin /> : <Home />}
       {changing && <PasswordModal onClose={() => setChanging(false)} />}
     </div>
   )
+}
+
+function Menu({ label, children }: { label: ReactNode; children: ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null)
+  useEffect(() => { // 画面の移動と、外側のクリックで閉じる
+    const close = () => { if (ref.current) ref.current.open = false }
+    const outside = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) close() }
+    addEventListener('hashchange', close)
+    addEventListener('pointerdown', outside)
+    return () => { removeEventListener('hashchange', close); removeEventListener('pointerdown', outside) }
+  }, [])
+  return <details className="menu" ref={ref}><summary>{label}</summary>{children}</details>
 }
 
 function PasswordModal({ onClose }: { onClose: () => void }) {
@@ -108,13 +120,13 @@ function Notifications() {
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) void reload() }, 30000); return () => clearInterval(t) }, [reload])
   const read = (id: string) => call('POST', '/notifications/read', { id }).then(reload, toastError)
   return (
-    <details className="menu"><summary>通知{!!data?.unread && <b className="badge">{data.unread}</b>}</summary>
+    <Menu label={<>通知{!!data?.unread && <b className="badge">{data.unread}</b>}</>}>
       <div className="notices">
         {!!data?.unread && <button onClick={() => read('')}>すべて既読にする</button>}
         {data?.items.length === 0 && <p className="muted pad">通知はありません</p>}
         {data?.items.map(n => <a key={n.id} href={n.linkUrl || '#/'} className={n.isRead ? '' : 'unread'} onClick={() => { if (!n.isRead) void read(n.id) }}>
           <strong>{n.title}</strong><span>{n.body}</span><small className="muted">{dateTime(n.createdAt)}</small></a>)}
-      </div></details>
+      </div></Menu>
   )
 }
 

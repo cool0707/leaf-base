@@ -285,6 +285,11 @@ func (s *Service) DeleteObject(ctx context.Context, a Actor, appID, objectID str
 				}
 			}
 		}
+		if open, err := openBranches(ctx, tx, o.ID); err != nil {
+			return err
+		} else if len(open) > 0 {
+			return fail(CodeConflict, "データブランチ「%s」が未完了のため、テーブルを削除できません", open[0].Name)
+		}
 		if _, err := tx.ExecContext(ctx, "DROP TABLE "+o.table()); err != nil {
 			return err
 		}
@@ -429,6 +434,11 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fie
 			if n > 0 {
 				return fail(CodeConflict, "選択肢「%s」は%d件のレコードで使用中のため削除できません", c.Label, n)
 			}
+			if name, err := branchUsing(ctx, tx, o, old, &c); err != nil {
+				return err
+			} else if name != "" {
+				return fail(CodeConflict, "選択肢「%s」はデータブランチ「%s」で使用中のため削除できません", c.Label, name)
+			}
 		}
 		if err := setUnique(ctx, tx, o, in, old.Unique); err != nil {
 			return err
@@ -449,6 +459,11 @@ func (s *Service) DeleteField(ctx context.Context, a Actor, appID, objectID, fie
 		f, ok := o.field(fieldID)
 		if !ok {
 			return notFound("フィールド")
+		}
+		if name, err := branchUsing(ctx, tx, o, f, nil); err != nil {
+			return err
+		} else if name != "" {
+			return fail(CodeConflict, "データブランチ「%s」で変更中のため、項目「%s」を削除できません", name, f.Label)
 		}
 		was := f.Unique
 		f.Unique = false

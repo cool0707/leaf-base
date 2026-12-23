@@ -227,7 +227,7 @@ func (s *Service) SaveRole(ctx context.Context, a Actor, role Role) (string, err
 			return err
 		}
 		for _, p := range role.Permissions {
-			if !slices.Contains([]string{ActionSystemAdmin, ActionAppManage, ActionRecordRead, ActionRecordWrite}, p.Action) {
+			if !slices.Contains([]string{ActionSystemAdmin, ActionAppManage, ActionRecordRead, ActionRecordWrite, ActionBranchWrite, ActionBranchMerge}, p.Action) {
 				return invalid("不明な権限です: %s", p.Action)
 			}
 			if p.Action == ActionSystemAdmin && p.AppID != "*" {

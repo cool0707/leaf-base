@@ -13,13 +13,23 @@ export interface ViewConfig { columns: string[] | null; filters: Filter[] | null
 export interface View { id: string; name: string; config: ViewConfig }
 export interface Obj { id: string; label: string; description: string; titleFieldId: string; fields: Field[]; views: View[] }
 export interface Schema { version: number; objects: Obj[] }
-export interface AppInfo { id: string; name: string; description: string; canManage: boolean; canWrite: boolean }
+export interface AppInfo { id: string; name: string; description: string; canManage: boolean; canWrite: boolean; canDraft: boolean; canMerge: boolean }
+export type Action = 'CREATE' | 'UPDATE' | 'DELETE'
 export interface Rec {
+  action?: Action; changed?: string[] // データブランチで見たときだけ付く
   id: string; version: number; title: string; values: Values
   createdAt: string; createdBy: string; updatedAt: string; updatedBy: string
 }
 export interface RecPage { records: Rec[]; total: number; refs: Record<string, string> }
-export interface Change { seq: number; action: string; actorId: string; createdAt: string; changes: Record<string, { old: Value; new: Value }> }
+export interface Change { seq: number; action: string; actorId: string; branch?: string; createdAt: string; changes: Record<string, { old: Value; new: Value }> }
+export interface Branch {
+  id: string; name: string; status: 'draft' | 'in_review' | 'merged' | 'discarded'; version: number
+  createdBy: string; createdAt: string; closedBy: string | null; closedAt: string | null
+  creates: number; updates: number; deletes: number
+}
+export interface DiffCell { fieldId: string; base: Value; main: Value; branch: Value; conflict?: boolean; problem?: string }
+export interface DiffEntry { recordId: string; title: string; action: Action; conflict?: 'cells' | 'deleted' | 'changed'; problem?: string; cells: DiffCell[] }
+export interface Diff { branch: Branch; seq: number; total: number; conflicts: number; problems: number; entries: DiffEntry[]; refs: Record<string, string> }
 export interface UserRef { id: string; displayName: string; active: boolean }
 export interface User extends UserRef { email: string; roleIds: string[] }
 export interface Permission { appId: string; action: string }

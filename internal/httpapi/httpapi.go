@@ -188,7 +188,7 @@ func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
 		return nil, svc.DeleteView(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("view"))
 	})
 
-	// レコード
+	// レコード。?branch=ID を付けると、本番ではなくデータブランチを読み書きする
 	const records = object + "/records"
 	const record = records + "/{id}"
 	on("GET "+records, func(r *http.Request, a service.Actor) (any, error) {
@@ -203,10 +203,14 @@ func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		return created(svc.CreateRecord(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), in.Values))
+		app, obj := r.PathValue("app"), r.PathValue("obj")
+		if b := branchOf(r); b != "" {
+			return created(svc.CreateBranchRecord(r.Context(), a, app, obj, b, in.Values))
+		}
+		return created(svc.CreateRecord(r.Context(), a, app, obj, in.Values))
 	})
 	on("GET "+record, func(r *http.Request, a service.Actor) (any, error) {
-		return svc.GetRecord(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("id"))
+		return svc.GetBranchRecord(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), branchOf(r), r.PathValue("id"))
 	})
 	on("PATCH "+record, func(r *http.Request, a service.Actor) (any, error) {
 		in, err := body[struct {
@@ -217,23 +221,92 @@ func New(svc *service.Service, static fs.FS, secureCookie bool) http.Handler {
 			return nil, err
 		}
 		app, obj, id := r.PathValue("app"), r.PathValue("obj"), r.PathValue("id")
-		if err := svc.UpdateRecord(r.Context(), a, app, obj, id, in.Version, in.Values); err != nil {
+		b := branchOf(r)
+		if b != "" {
+			err = svc.UpdateBranchRecord(r.Context(), a, app, obj, b, id, in.Version, in.Values)
+		} else {
+			err = svc.UpdateRecord(r.Context(), a, app, obj, id, in.Version, in.Values)
+		}
+		if err != nil {
 			return nil, err
 		}
-		return svc.GetRecord(r.Context(), a, app, obj, id)
+		return svc.GetBranchRecord(r.Context(), a, app, obj, b, id)
 	})
 	on("DELETE "+record, func(r *http.Request, a service.Actor) (any, error) {
 		v, err := strconv.ParseInt(r.URL.Query().Get("version"), 10, 64)
 		if err != nil {
 			return nil, badRequest("version を指定してください")
 		}
-		return nil, svc.DeleteRecord(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("id"), v)
+		app, obj, id := r.PathValue("app"), r.PathValue("obj"), r.PathValue("id")
+		if b := branchOf(r); b != "" {
+			return nil, svc.DeleteBranchRecord(r.Context(), a, app, obj, b, id, v)
+		}
+		return nil, svc.DeleteRecord(r.Context(), a, app, obj, id, v)
 	})
 	on("GET "+record+"/history", func(r *http.Request, a service.Actor) (any, error) {
 		return svc.History(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("id"))
 	})
 	on("GET "+record+"/tasks", func(r *http.Request, a service.Actor) (any, error) {
 		return svc.ListRecordTasks(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("id"))
+	})
+
+	// データブランチ
+	const branches = object + "/branches"
+	const branch = branches + "/{branch}"
+	on("GET "+branches, func(r *http.Request, a service.Actor) (any, error) {
+		return svc.ListBranches(r.Context(), a, r.PathValue("app"), r.PathValue("obj"))
+	})
+	on("POST "+branches, func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct{ Name string }](r)
+		if err != nil {
+			return nil, err
+		}
+		return created(svc.CreateBranch(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), in.Name))
+	})
+	on("PUT "+branch+"/status", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct {
+			Status  string
+			Version int64
+		}](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.SetBranchStatus(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("branch"), in.Status, in.Version)
+	})
+	on("GET "+branch+"/diff", func(r *http.Request, a service.Actor) (any, error) {
+		q, err := recordQuery(r)
+		if err != nil {
+			return nil, err
+		}
+		return svc.BranchDiff(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("branch"), q.Limit, q.Offset)
+	})
+	on("POST "+branch+"/bulk", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[service.BulkEdit](r)
+		if err != nil {
+			return nil, err
+		}
+		n, err := svc.BulkEditBranch(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("branch"), in)
+		return map[string]int{"changed": n}, err
+	})
+	on("DELETE "+branch+"/changes/{id}", func(r *http.Request, a service.Actor) (any, error) {
+		return nil, svc.RevertBranchRecord(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("branch"), r.PathValue("id"))
+	})
+	on("POST "+branch+"/resolve", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct {
+			Seq     int64
+			Records []service.Resolution
+		}](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.ResolveBranch(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("branch"), in.Seq, in.Records)
+	})
+	on("POST "+branch+"/merge", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct{ Version int64 }](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.MergeBranch(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("branch"), in.Version)
 	})
 
 	// タスク・通知
@@ -322,9 +395,11 @@ func body[T any](r *http.Request) (T, error) {
 	return v, nil
 }
 
+func branchOf(r *http.Request) string { return r.URL.Query().Get("branch") }
+
 func recordQuery(r *http.Request) (q service.RecordQuery, err error) {
 	p := r.URL.Query()
-	q.Search = p.Get("q")
+	q.Search, q.BranchID = p.Get("q"), branchOf(r)
 	for name, dst := range map[string]any{"filter": &q.Filters, "sort": &q.Sort, "limit": &q.Limit, "offset": &q.Offset} {
 		if s := p.Get(name); s != "" {
 			d := json.NewDecoder(strings.NewReader(s))

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { get, type Field, type FieldType, type RecPage, type Value } from './api'
-import { dateTime, useSession, useUserName } from './ui'
+import { BranchContext, dateTime, useSession, useUserName } from './ui'
 
 export const typeLabels: Record<FieldType, string> = {
   text: '文字列(1行)', longtext: '文字列(複数行)', integer: '整数', decimal: '小数・金額', boolean: 'チェック',
@@ -83,6 +83,8 @@ export function FieldInput({ appId, field, value, refs, onChange, autoFocus, inv
 function RelationInput({ appId, field, value, refs, onChange, autoFocus, invalid }: InputProps) {
   const [open, setOpen] = useState(!!autoFocus)
   const input = useRef<HTMLInputElement>(null)
+  const ctx = useContext(BranchContext)
+  const branch = ctx?.objectId === field.options.targetObjectId ? `&branch=${ctx?.branchId}` : ''
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<{ id: string; title: string }[]>([])
   const [picked, setPicked] = useState<{ id: string; title: string }>()
@@ -94,12 +96,12 @@ function RelationInput({ appId, field, value, refs, onChange, autoFocus, invalid
     let live = true
     const timer = setTimeout(async () => {
       try {
-        const page = await get<RecPage>(`/apps/${appId}/objects/${field.options.targetObjectId}/records?limit=20&q=${encodeURIComponent(query)}`)
-        if (live) { setHits(page.records.map(r => ({ id: r.id, title: r.title || '(無題)' }))); setFailed(false) }
+        const page = await get<RecPage>(`/apps/${appId}/objects/${field.options.targetObjectId}/records?limit=20${branch}&q=${encodeURIComponent(query)}`)
+        if (live) { setHits(page.records.filter(r => r.action !== 'DELETE').map(r => ({ id: r.id, title: r.title || '(無題)' }))); setFailed(false) }
       } catch { if (live) setFailed(true) }
     }, 200)
     return () => { live = false; clearTimeout(timer) }
-  }, [open, query, appId, field.options.targetObjectId])
+  }, [open, query, appId, field.options.targetObjectId, branch])
 
   const pick = (h?: { id: string; title: string }) => { setPicked(h); onChange(h?.id ?? null); setOpen(false); setQuery(''); input.current?.focus() }
   return (

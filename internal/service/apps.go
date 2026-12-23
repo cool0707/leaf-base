@@ -15,6 +15,8 @@ type App struct {
 	Description string `json:"description"`
 	CanManage   bool   `json:"canManage"`
 	CanWrite    bool   `json:"canWrite"`
+	CanDraft    bool   `json:"canDraft"` // データブランチで編集できる
+	CanMerge    bool   `json:"canMerge"` // データブランチを本番へ反映できる
 }
 
 func (s *Service) ListApps(ctx context.Context, a Actor) (out []App, err error) {
@@ -27,6 +29,7 @@ func (s *Service) ListApps(ctx context.Context, a Actor) (out []App, err error) 
 		for _, v := range all {
 			if a.Can(ActionRecordRead, v.ID) {
 				v.CanManage, v.CanWrite = a.Can(ActionAppManage, v.ID), a.Can(ActionRecordWrite, v.ID)
+				v.CanDraft, v.CanMerge = a.Can(ActionBranchWrite, v.ID), a.Can(ActionBranchMerge, v.ID)
 				out = append(out, v)
 			}
 		}
