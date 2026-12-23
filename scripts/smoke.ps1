@@ -43,7 +43,10 @@ function Occupy($address, $port) {
 }
 
 try {
-  $lan = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127|169\.254)\.' } | Select-Object -First 1).IPAddress
+  # 仮想アダプター(DockerやWSL)ではなく、外への経路があるもの
+  $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+  $lan = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $route.InterfaceIndex | Select-Object -First 1).IPAddress
+  Write-Host "このパソコンのアドレス: $lan (全体: $((Get-NetIPAddress -AddressFamily IPv4).IPAddress -join ', '))"
 
   $busy = Occupy '0.0.0.0' 8080
   $p = Launch
