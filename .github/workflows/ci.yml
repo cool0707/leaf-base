@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# 同じリポジトリのブランチからのプルリクエストは、push の方で確認済みなので飛ばす
+jobs:
+  check:
+    name: チェックとテスト (Linux)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: 書式
+        run: |
+          files=$(gofmt -l cmd internal web/*.go)
+          if [ -n "$files" ]; then echo "gofmt が必要です:"; echo "$files"; exit 1; fi
+      - name: go.mod の過不足
+        run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  build:
+    name: ビルド
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 型チェックとビルド
+        run: make release
+      - name: 配布物をまとめる
+        run: |
+          mkdir -p out/windows out/linux/leaf-base
+          cp bin/leaf-base-windows-amd64.exe out/windows/leaf-base.exe
+          cp bin/leaf-base-linux-amd64 out/linux/leaf-base/leaf-base
+          cp README.md LICENSE out/windows/
+          cp README.md LICENSE out/linux/leaf-base/
+          tar -C out/linux -czf out/leaf-base-linux-amd64.tar.gz leaf-base # zip では実行権限が失われるため
+      - uses: actions/upload-artifact@v7
+        with:
+          name: leaf-base-windows-amd64
+          path: out/windows
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: leaf-base-linux-amd64
+          path: out/leaf-base-linux-amd64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: テスト (Windows)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  windows-smoke:
+    name: 配布物の起動確認 (Windows)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: leaf-base-windows-amd64
+          path: dist
+      - run: ./scripts/smoke.ps1 dist/leaf-base.exe
+        shell: pwsh

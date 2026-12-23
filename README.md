@@ -14,6 +14,15 @@ make release   # Windows / Linux 用をまとめて作成
 make test
 ```
 
+## ダウンロード
+
+[Actions](https://github.com/cool0707/leaf-base/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) で最新の実行結果を開き、一番下の「Artifacts」からダウンロードします。GitHubへのログインが必要で、保存期間は90日です。
+
+- `leaf-base-windows-amd64`: ZIPを展開すると `leaf-base.exe` が入っています。
+- `leaf-base-linux-amd64`: ZIPの中の `tar.gz` を展開すると `leaf-base` が入っています。
+
+CI は push するたびに、書式・型のチェック、Linux と Windows でのテスト、ビルド、Windows での起動確認を行います。
+
 ## はじめて使う(Windows)
 
 1. このパソコンの中に空のフォルダーを作り、`leaf-base.exe` を置きます。ZIPで受け取った場合は、先に展開してください。共有フォルダーでは使えません。
