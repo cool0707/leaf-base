@@ -1,0 +1,65 @@
+export type FieldType =
+  | 'text' | 'longtext' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime'
+  | 'select' | 'multiselect' | 'user' | 'relation'
+
+export interface Choice { id: string; label: string }
+export interface FieldOptions { choices?: Choice[]; scale?: number; targetObjectId?: string; notify?: boolean }
+export interface Field { id: string; label: string; type: FieldType; required: boolean; unique: boolean; options: FieldOptions }
+export type Value = string | number | boolean | string[] | null | undefined
+export type Values = Record<string, Value>
+export interface Filter { field: string; op: string; value?: Value }
+export interface Sort { field: string; desc?: boolean }
+export interface ViewConfig { columns: string[] | null; filters: Filter[] | null; sort: Sort[] | null }
+export interface View { id: string; name: string; config: ViewConfig }
+export interface Obj { id: string; label: string; description: string; titleFieldId: string; fields: Field[]; views: View[] }
+export interface Schema { version: number; objects: Obj[] }
+export interface AppInfo { id: string; name: string; description: string; canManage: boolean; canWrite: boolean }
+export interface Rec {
+  id: string; version: number; title: string; values: Values
+  createdAt: string; createdBy: string; updatedAt: string; updatedBy: string
+}
+export interface RecPage { records: Rec[]; total: number; refs: Record<string, string> }
+export interface Change { seq: number; action: string; actorId: string; createdAt: string; changes: Record<string, { old: Value; new: Value }> }
+export interface UserRef { id: string; displayName: string; active: boolean }
+export interface User extends UserRef { email: string; roleIds: string[] }
+export interface Permission { appId: string; action: string }
+export interface Role { id: string; name: string; permissions: Permission[] }
+export interface Me { id: string; email: string; displayName: string; permissions: Permission[] }
+export interface Task {
+  id: string; title: string; description: string; status: string; priority: string
+  dueDate: string | null; assigneeId: string | null; createdBy: string
+  appId: string | null; targetObjectId: string | null; targetRecordId: string | null
+}
+export interface Notice { id: string; title: string; body: string; linkUrl: string; isRead: boolean; createdAt: string }
+
+export class ApiError extends Error {
+  constructor(readonly code: string, message: string, readonly fields: Record<string, string> = {}) { super(message) }
+}
+
+let onUnauthorized = () => {}
+export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn }
+
+export async function call<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch('/api' + path, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError('network', 'サーバーに接続できません')
+  }
+  if (res.status === 204) return undefined as T
+  const data = await res.json().catch(() => null)
+  if (!res.ok) {
+    if (res.status === 401 && path !== '/login') onUnauthorized()
+    throw new ApiError(data?.code ?? 'internal', data?.message ?? 'エラーが発生しました', data?.fields)
+  }
+  return data as T
+}
+
+export const get = <T,>(path: string) => call<T>('GET', path)
+
+export const can = (me: Me, action: string, appId = '*') =>
+  me.permissions.some(p => p.action === 'system.admin' || (p.action === action && (p.appId === '*' || p.appId === appId)))

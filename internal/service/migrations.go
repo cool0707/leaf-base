@@ -1,0 +1,147 @@
+package service
+
+// 適用済みの手順は書き換えず、必ず末尾に追加する。
+
+var coreMigrations = []string{`
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name TEXT NOT NULL,
+  avatar_url TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX sessions_user ON sessions(user_id);
+CREATE TABLE roles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE
+) STRICT;
+-- app_id = '*' は全アプリ。
+CREATE TABLE permissions (
+  role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  app_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  PRIMARY KEY (role_id, app_id, action)
+) STRICT;
+CREATE TABLE user_roles (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  role_id TEXT NOT NULL REFERENCES roles(id),
+  PRIMARY KEY (user_id, role_id)
+) STRICT;
+INSERT INTO roles VALUES ('admin','管理者'),('member','一般');
+INSERT INTO permissions VALUES
+  ('admin','*','system.admin'),
+  ('member','*','record.read'),
+  ('member','*','record.write');
+CREATE TABLE apps (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','deleted')),
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','in_progress','done')),
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low','normal','high')),
+  due_date TEXT,
+  assignee_id TEXT REFERENCES users(id),
+  created_by TEXT NOT NULL REFERENCES users(id),
+  app_id TEXT REFERENCES apps(id),
+  target_table TEXT,
+  target_record_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX tasks_assignee ON tasks(assignee_id, status);
+CREATE INDEX tasks_target ON tasks(app_id, target_table, target_record_id);
+CREATE TABLE notifications (
+  id TEXT PRIMARY KEY,
+  recipient_id TEXT NOT NULL REFERENCES users(id),
+  event_type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  link_url TEXT NOT NULL DEFAULT '',
+  is_read INTEGER NOT NULL DEFAULT 0,
+  read_at TEXT,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX notifications_recipient ON notifications(recipient_id, created_at);
+CREATE TABLE processed_events (
+  event_id TEXT PRIMARY KEY,
+  processed_at TEXT NOT NULL
+) STRICT;
+`}
+
+var appMigrations = []string{`
+CREATE TABLE _meta_app (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  schema_version INTEGER NOT NULL,
+  plugins TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(plugins))
+) STRICT;
+INSERT INTO _meta_app (id, schema_version) VALUES (1, 1);
+CREATE TABLE _meta_objects (
+  id TEXT PRIMARY KEY,
+  physical_name TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  title_field_id TEXT,
+  position INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE _meta_fields (
+  id TEXT PRIMARY KEY,
+  object_id TEXT NOT NULL REFERENCES _meta_objects(id) ON DELETE CASCADE,
+  physical_name TEXT NOT NULL,
+  label TEXT NOT NULL,
+  type TEXT NOT NULL,
+  required INTEGER NOT NULL DEFAULT 0,
+  is_unique INTEGER NOT NULL DEFAULT 0,
+  options TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(options)),
+  position INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (object_id, physical_name)
+) STRICT;
+CREATE TABLE _meta_views (
+  id TEXT PRIMARY KEY,
+  object_id TEXT NOT NULL REFERENCES _meta_objects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  config TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(config)),
+  position INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+-- 全レコード更新の変更ログ。フェーズ2の競合検知の基準になる。
+CREATE TABLE record_changes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  table_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  action_type TEXT NOT NULL CHECK (action_type IN ('CREATE','UPDATE','DELETE')),
+  changes TEXT NOT NULL CHECK (json_valid(changes)),
+  actor_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX record_changes_record ON record_changes(table_id, record_id, seq);
+-- core.db へ未反映のイベント。反映が済んだ行は削除する。
+CREATE TABLE outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE,
+  event_type TEXT NOT NULL,
+  payload TEXT NOT NULL CHECK (json_valid(payload)),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL
+) STRICT;
+`}

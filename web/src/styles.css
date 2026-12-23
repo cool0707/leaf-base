@@ -1,0 +1,62 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #1b1e1c); --side: light-dark(#f5f7f5, #222624); --line: light-dark(#dde2de, #3a403c);
+  --text: light-dark(#1d2420, #e6eae7); --muted: light-dark(#647068, #98a39c); --accent: light-dark(#2f7d4f, #58b07d);
+  --on-accent: light-dark(#fff, #0f1a13); --tint: light-dark(#e6f2ea, #28382e); --red: light-dark(#b3261e, #ff8a80);
+  font: 14px/1.55 system-ui, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; color: var(--text); background: var(--bg);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0 }
+h1 { font-size: 18px; margin: 0 } h2 { font-size: 15px; margin: 0 }
+a { color: var(--accent) }
+button, input, select, textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; min-width: 0 }
+button { cursor: pointer; white-space: nowrap } button:hover:not(:disabled) { background: var(--tint) } :disabled { opacity: .55; cursor: default }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent) } button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1) }
+button.danger { color: var(--red) } button.icon { border: 0; padding: 3px 7px; background: none } button[aria-pressed=true] { background: var(--tint) }
+button.link { border: 0; background: none; padding: 0; text-align: left; white-space: normal }
+input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent) }
+textarea { width: 100%; resize: vertical } :focus-visible { outline: 2px solid var(--accent); outline-offset: -1px }
+[aria-invalid] { border-color: var(--red) }
+.muted { color: var(--muted) } .err { color: var(--red) } .num { text-align: right; font-variant-numeric: tabular-nums } .grow { flex: 1 } .pad { padding: 12px }
+.row { display: flex; gap: 8px; align-items: center } .row.between { justify-content: space-between } .row.end { justify-content: flex-end }
+.stack { display: flex; flex-direction: column; gap: 14px }
+.field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0 } .field > span:first-child { font-weight: 600; font-size: 13px } .field > input[type=checkbox] { align-self: flex-start }
+.req { font-style: normal; font-weight: 400; font-size: 11px; color: var(--red); margin-left: 6px } .readonly { min-height: 24px; white-space: pre-wrap }
+.check { display: flex; gap: 8px; align-items: center } fieldset { border: 1px solid var(--line); border-radius: 6px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin: 0 }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 14px } .checks label { display: flex; gap: 5px; align-items: center; white-space: nowrap }
+.chip { display: inline-block; background: var(--tint); border-radius: 4px; padding: 0 7px; margin-right: 4px } .chip.hot { color: var(--red) }
+.badge { background: var(--accent); color: var(--on-accent); border-radius: 9px; padding: 0 6px; margin-left: 5px; font-size: 11px }
+.notice { padding: 8px 12px; border-radius: 6px; margin: 0; display: flex; gap: 10px; align-items: center; justify-content: space-between } .notice > button { flex: none } .notice.error { color: var(--red); border: 1px solid }
+.gate { max-width: 380px; margin: 12vh auto; padding: 0 20px; display: flex; flex-direction: column; gap: 16px }
+.shell { height: 100vh; display: flex; flex-direction: column }
+.top { display: flex; align-items: center; gap: 18px; padding: 8px 16px; border-bottom: 1px solid var(--line) }
+.top nav { display: flex; gap: 14px; flex: 1 } .top a { text-decoration: none; color: inherit } .top [aria-current] { color: var(--accent); font-weight: 600 }
+.brand { font-weight: 700; display: flex; gap: 6px; align-items: center }
+.menu { position: relative } .menu summary { cursor: pointer; list-style: none } .menu > div { position: absolute; right: 0; top: 28px; z-index: 20; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; min-width: 160px; display: flex; flex-direction: column; overflow: auto; max-height: 70vh }
+.menu > div > button { border: 0; border-radius: 0; text-align: left; padding: 9px 14px; flex: none } .menu > .notices { width: 340px }
+.notices a { display: flex; flex-direction: column; padding: 9px 14px; border-top: 1px solid var(--line) } .notices .unread { background: var(--tint) }
+.page { padding: 24px; max-width: 1000px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; overflow: auto }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px } .card { display: flex; flex-direction: column; gap: 4px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; color: inherit } .card:hover { background: var(--tint) }
+.app { flex: 1; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr) } .app > aside { background: var(--side); border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 10px; overflow: auto }
+.app > aside nav { display: flex; flex-direction: column } .app > aside nav a { padding: 6px 10px; border-radius: 6px; text-decoration: none; color: inherit } .app > aside nav [aria-current] { background: var(--tint); font-weight: 600 }
+.app > main { min-height: 0; display: flex; flex-direction: column; overflow: hidden }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px } .toolbar h1 { margin-right: 6px } .toolbar input { width: 160px }
+.panel { padding: 10px 16px; background: var(--side); border-block: 1px solid var(--line) } .panel .row { margin-bottom: 8px }
+.scroll { flex: 1; overflow: auto; border-top: 1px solid var(--line) } .empty { padding: 48px; text-align: center; color: var(--muted) }
+.grid { border-collapse: separate; border-spacing: 0; min-width: 100% }
+.grid th { position: sticky; top: 0; z-index: 2; background: var(--side); text-align: left; font-weight: 600; padding: 6px 10px; white-space: nowrap } .grid th.num { text-align: right } .grid th button { border: 0; background: none; padding: 0; font-weight: 600 }
+.grid th, .grid td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line) } .grid td { padding: 0; height: 34px; position: relative } .grid .open { width: 36px; text-align: center } .grid .current td, .grid tr:hover td { background: var(--tint) }
+.cell .view { padding: 5px 10px; min-width: 90px; min-height: 24px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.editor { position: absolute; z-index: 3; inset: 0 auto auto 0; min-width: 100%; background: var(--bg); box-shadow: 0 2px 12px #0004; border-radius: 6px } .editor > input, .editor > select { width: 100%; height: 33px; min-width: 140px } .editor > textarea { width: 300px; display: block } .editor > .checks { flex-direction: column; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px }
+.combo { position: relative; display: block } .combo > input { width: 100%; min-width: 180px } .options { position: absolute; z-index: 10; top: 100%; left: 0; right: 0; max-height: 220px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px #0003; display: flex; flex-direction: column } .options button { border: 0; text-align: left; border-radius: 0; flex: none } .options small { padding: 8px 10px }
+.pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 8px 16px; border-top: 1px solid var(--line) }
+.drawer { position: fixed; z-index: 10; right: 0; top: 0; bottom: 0; width: min(480px, 100vw); background: var(--bg); border-left: 1px solid var(--line); box-shadow: -8px 0 30px #0002; display: flex; flex-direction: column }
+.drawer > header, .modal > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px; border-bottom: 1px solid var(--line) } .drawer h2 { flex: 1; overflow: hidden; text-overflow: ellipsis } .drawer .body { flex: 1; overflow: auto; padding: 18px }
+.tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 12px } .tabs button { border: 0; border-radius: 0; border-bottom: 2px solid transparent } .tabs [aria-selected=true] { border-color: var(--accent); font-weight: 600 }
+.modal { width: min(520px, 94vw); border: 1px solid var(--line); border-radius: 10px; padding: 0; background: var(--bg); color: inherit } .modal::backdrop { background: #0006 } .modal > form { padding: 18px } .modal > p { padding: 14px 18px 0; margin: 0 }
+.plain { width: 100%; border-collapse: collapse } .plain th, .plain td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line) } .plain .num { text-align: right } .plain td.row { display: table-cell; text-align: right; white-space: nowrap } .plain td.row > * { margin-left: 6px }
+.tasks { list-style: none; padding: 0; margin: 0 0 12px } .tasks li { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line) } .tasks .done .link { text-decoration: line-through; color: var(--muted) }
+.history { padding-left: 18px; margin: 0 } .history > li { margin-bottom: 12px } .history ul { padding-left: 16px } .history del { color: var(--muted) }
+.toasts { position: fixed; bottom: 20px; left: 50%; translate: -50%; z-index: 100; display: flex; flex-direction: column; gap: 8px } .toast { background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px } .toast.error { background: var(--red) }
+@media (max-width: 720px) { .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) } .app > aside { flex-direction: row; align-items: center } .app > aside nav { flex-direction: row } .page { padding: 16px } .page > form .row, .modal .row { flex-wrap: wrap } }

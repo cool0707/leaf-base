@@ -1,0 +1,56 @@
+import { useState } from 'react'
+import { call, get, type AppInfo, type Schema } from './api'
+import { Grid } from './Grid'
+import { SchemaEditor } from './SchemaEditor'
+import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad } from './ui'
+
+export function AppPage({ appId, objectId, sub }: { appId: string; objectId?: string; sub?: string }) {
+  const { data, error, reload } = useLoad(async () => {
+    const [apps, schema] = await Promise.all([get<AppInfo[]>('/apps'), get<Schema>(`/apps/${appId}/schema`)])
+    return { app: apps.find(a => a.id === appId)!, schema }
+  }, [appId])
+  const [dialog, setDialog] = useState<'object' | 'app'>()
+  if (!data) return <Pending error={error} />
+  const { app, schema } = data
+  const object = objectId ? schema.objects.find(o => o.id === objectId) : schema.objects[0]
+  return (
+    <div className="app">
+      <aside>
+        <div className="row between"><h2>{app.name}</h2>{app.canManage && <button className="icon" title="アプリの設定" aria-label="アプリの設定" onClick={() => setDialog('app')}>⚙</button>}</div>
+        <nav>{schema.objects.map(o => <a key={o.id} href={`#/apps/${appId}/${o.id}`} aria-current={o === object ? 'page' : undefined}>{o.label}</a>)}</nav>
+        {app.canManage && <button onClick={() => setDialog('object')}>+ テーブルを追加</button>}
+      </aside>
+      <main>
+        {!object ? <div className="empty">{objectId ? 'テーブルが見つかりません' : app.canManage ? '「テーブルを追加」から始めてください' : 'テーブルがまだありません'}</div>
+          : sub === 'settings' && app.canManage ? <SchemaEditor key={object.id} appId={appId} object={object} schema={schema} reload={reload} />
+            : <Grid key={object.id} app={app} object={object} schema={schema} recordId={sub === 'settings' ? undefined : sub} reloadSchema={reload} />}
+      </main>
+      {dialog === 'object' && <NameModal title="テーブルを追加" label="テーブル名" onClose={() => setDialog(undefined)} save={async (label, description) => {
+        const { id } = await call<{ id: string }>('POST', `/apps/${appId}/objects`, { label, description })
+        // 見出しに使う最初の項目を用意しておく
+        await call('POST', `/apps/${appId}/objects/${id}/fields`, { label: '名前', type: 'text', required: true })
+        await reload(); go(`/apps/${appId}/${id}/settings`)
+      }} />}
+      {dialog === 'app' && <NameModal title="アプリの設定" label="アプリ名" name={app.name} description={app.description} onClose={() => setDialog(undefined)}
+        save={async (name, description) => { await call('PUT', `/apps/${appId}`, { name, description }); await reload(); toast('保存しました') }}
+        remove={() => {
+          if (confirm(`アプリ「${app.name}」を削除しますか？\n画面からは利用できなくなります。`))
+            call('DELETE', `/apps/${appId}`).then(() => go('/'), toastError)
+        }} />}
+    </div>
+  )
+}
+
+function NameModal(p: { title: string; label: string; name?: string; description?: string; onClose: () => void; save: (name: string, description: string) => Promise<void>; remove?: () => void }) {
+  const [name, setName] = useState(p.name ?? '')
+  const [description, setDescription] = useState(p.description ?? '')
+  return (
+    <Modal title={p.title} onClose={p.onClose}>
+      <Form submit="保存" onSubmit={async () => { await p.save(name, description); p.onClose() }}
+        extra={p.remove && <button type="button" className="danger" onClick={p.remove}>削除</button>}>
+        <Labeled label={p.label} required><input required autoFocus value={name} onChange={e => setName(e.target.value)} /></Labeled>
+        <Labeled label="説明"><input value={description} onChange={e => setDescription(e.target.value)} /></Labeled>
+      </Form>
+    </Modal>
+  )
+}

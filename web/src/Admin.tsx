@@ -1,0 +1,74 @@
+import { useState } from 'react'
+import { call, get, type AppInfo, type Permission, type Role, type User } from './api'
+import { Form, Labeled, Modal, Pending, toast, toastError, useLoad, useSession } from './ui'
+
+const actionLabels: Record<string, string> = { 'record.read': '閲覧', 'record.write': '閲覧・編集', 'app.manage': 'アプリの管理', 'system.admin': 'システム管理' }
+
+export function Admin() {
+  const { refreshUsers } = useSession()
+  const { data, error, reload } = useLoad(async () => {
+    const [users, roles, apps, backups] = await Promise.all([get<User[]>('/admin/users'), get<Role[]>('/admin/roles'), get<AppInfo[]>('/apps'), get<{ name: string; bytes: number }[]>('/admin/backups')])
+    return { users, roles, apps, backups }
+  }, [])
+  const [user, setUser] = useState<User | 'new'>()
+  const [role, setRole] = useState<Role>()
+  const [busy, setBusy] = useState(false)
+  if (!data) return <Pending error={error} />
+  const { users, roles, apps, backups } = data
+  const appName = (id: string) => (id === '*' ? '全アプリ' : apps.find(a => a.id === id)?.name ?? '不明なアプリ')
+  return (
+    <main className="page">
+      <div className="row between"><h1>ユーザー</h1><button className="primary" onClick={() => setUser('new')}>ユーザーを追加</button></div>
+      <table className="plain"><thead><tr><th>表示名</th><th>メールアドレス</th><th>ロール</th><th>状態</th><th /></tr></thead><tbody>
+        {users.map(u => <tr key={u.id}><td>{u.displayName}</td><td>{u.email}</td><td>{u.roleIds.map(id => roles.find(r => r.id === id)?.name).join('、')}</td>
+          <td>{u.active ? '有効' : '無効'}</td><td className="row end"><button onClick={() => setUser(u)}>編集</button></td></tr>)}</tbody></table>
+      <div className="row between"><h1>ロール</h1><button onClick={() => setRole({ id: '', name: '', permissions: [] })}>ロールを追加</button></div>
+      <table className="plain"><tbody>{roles.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.permissions.map(p => <span className="chip" key={p.appId + p.action}>{p.action === 'system.admin' ? '' : appName(p.appId) + ': '}{actionLabels[p.action]}</span>)}</td>
+        <td className="row end"><button onClick={() => setRole(r)}>編集</button></td></tr>)}</tbody></table>
+      <div className="row between"><h1>バックアップ</h1><button disabled={busy} onClick={() => {
+        setBusy(true); call('POST', '/admin/backups').then(() => { toast('バックアップを作成しました'); return reload() }).catch(toastError).finally(() => setBusy(false))
+      }}>{busy ? '作成中…' : '今すぐ作成'}</button></div>
+      {backups.length === 0 ? <p className="muted">バックアップはまだありません</p> : <table className="plain"><tbody>{backups.map(b => <tr key={b.name}><td>{b.name}</td><td className="num">{(b.bytes / 1024 / 1024).toFixed(1)} MB</td></tr>)}</tbody></table>}
+      {user && <UserForm user={user === 'new' ? undefined : user} roles={roles} onClose={() => setUser(undefined)} saved={async () => { await reload(); refreshUsers() }} />}
+      {role && <RoleForm role={role} apps={apps} onClose={() => setRole(undefined)} saved={reload} />}
+    </main>
+  )
+}
+
+function UserForm({ user, roles, onClose, saved }: { user?: User; roles: Role[]; onClose: () => void; saved: () => Promise<void> }) {
+  const [v, setV] = useState({ email: user?.email ?? '', displayName: user?.displayName ?? '', password: '', active: user?.active ?? true, roleIds: user?.roleIds ?? ['member'] })
+  return (
+    <Modal title={user ? 'ユーザーを編集' : 'ユーザーを追加'} onClose={onClose}>
+      <Form submit="保存" onSubmit={async () => { await call(user ? 'PUT' : 'POST', '/admin/users' + (user ? '/' + user.id : ''), v); await saved(); onClose() }}>
+        <Labeled label="表示名" required><input required autoFocus value={v.displayName} onChange={e => setV({ ...v, displayName: e.target.value })} /></Labeled>
+        <Labeled label="メールアドレス" required><input type="email" required value={v.email} onChange={e => setV({ ...v, email: e.target.value })} /></Labeled>
+        <Labeled label={user ? 'パスワードの再設定' : '初期パスワード'} hint={user ? '変更しない場合は空のままにします' : '10文字以上'}><input type="password" autoComplete="new-password" minLength={10} required={!user} value={v.password} onChange={e => setV({ ...v, password: e.target.value })} /></Labeled>
+        <fieldset><legend>ロール</legend>{roles.map(r => <label className="check" key={r.id}><input type="checkbox" checked={v.roleIds.includes(r.id)}
+          onChange={e => setV({ ...v, roleIds: e.target.checked ? [...v.roleIds, r.id] : v.roleIds.filter(x => x !== r.id) })} />{r.name}</label>)}</fieldset>
+        {user && <label className="check"><input type="checkbox" checked={v.active} onChange={e => setV({ ...v, active: e.target.checked })} />有効(外すとログインできなくなります)</label>}
+      </Form>
+    </Modal>
+  )
+}
+
+function RoleForm({ role, apps, onClose, saved }: { role: Role; apps: AppInfo[]; onClose: () => void; saved: () => Promise<void> }) {
+  const [name, setName] = useState(role.name)
+  const [perms, setPerms] = useState<Permission[]>(role.permissions)
+  const set = (i: number, p: Partial<Permission>) => setPerms(perms.map((x, j) => {
+    if (j !== i) return x
+    const n = { ...x, ...p }
+    return n.action === 'system.admin' ? { ...n, appId: '*' } : n
+  }))
+  return (
+    <Modal title={role.id ? 'ロールを編集' : 'ロールを追加'} onClose={onClose}>
+      <Form submit="保存" onSubmit={async () => { await call(role.id ? 'PUT' : 'POST', '/admin/roles' + (role.id ? '/' + role.id : ''), { name, permissions: perms }); await saved(); onClose() }}>
+        <Labeled label="ロール名" required><input required autoFocus value={name} onChange={e => setName(e.target.value)} /></Labeled>
+        <fieldset><legend>権限</legend>{perms.map((p, i) => <div className="row" key={i}>
+          <select aria-label="対象アプリ" disabled={p.action === 'system.admin'} value={p.appId} onChange={e => set(i, { appId: e.target.value })}><option value="*">全アプリ</option>{apps.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+          <select aria-label="操作" value={p.action} onChange={e => set(i, { action: e.target.value })}>{Object.entries(actionLabels).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+          <button type="button" className="icon" aria-label="権限を削除" onClick={() => setPerms(perms.filter((_, j) => j !== i))}>✕</button></div>)}
+          <button type="button" onClick={() => setPerms([...perms, { appId: '*', action: 'record.read' }])}>+ 権限を追加</button></fieldset>
+      </Form>
+    </Modal>
+  )
+}

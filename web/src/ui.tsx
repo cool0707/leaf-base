@@ -1,0 +1,104 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ApiError, type Me, type UserRef } from './api'
+
+export interface Session { me: Me; users: UserRef[]; refreshUsers: () => void }
+export const SessionContext = createContext<Session>(null!)
+export const useSession = () => useContext(SessionContext)
+export const useUserName = () => {
+  const { users } = useSession()
+  return (id: string | null | undefined) => users.find(u => u.id === id)?.displayName ?? (id ? '不明なユーザー' : '')
+}
+
+export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+let pushToast: (text: string, error: boolean) => void = () => {}
+export const toast = (text: string) => pushToast(text, false)
+export const toastError = (e: unknown) => {
+  // 項目ごとの理由があればそちらを優先する
+  const details = e instanceof ApiError ? Object.values(e.fields) : []
+  pushToast(details.length ? details.join(' / ') : message(e), true)
+}
+
+export function Toasts() {
+  const [items, setItems] = useState<{ id: number; text: string; error: boolean }[]>([])
+  const next = useRef(0)
+  useEffect(() => {
+    pushToast = (text, error) => {
+      const id = next.current++
+      setItems(v => [...v.slice(-3), { id, text, error }])
+      setTimeout(() => setItems(v => v.filter(t => t.id !== id)), error ? 8000 : 3000)
+    }
+  }, [])
+  return <div className="toasts" role="status">{items.map(t => <div key={t.id} className={t.error ? 'toast error' : 'toast'}>{t.text}</div>)}</div>
+}
+
+/** 読み込みを行う。後から始めた読み込みの結果だけを採用する。 */
+export function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
+  const [data, setData] = useState<T>()
+  const [error, setError] = useState<unknown>()
+  const seq = useRef(0)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const reload = useCallback(async () => {
+    const n = ++seq.current
+    try {
+      const v = await fn()
+      if (n === seq.current) { setData(v); setError(undefined) }
+    } catch (e) {
+      if (n === seq.current) setError(e)
+    }
+  }, deps)
+  useEffect(() => { void reload(); return () => { seq.current++ } }, [reload])
+  return { data, error, reload, setData }
+}
+
+export function Pending({ error }: { error?: unknown }) {
+  return error ? <p className="notice error" role="alert">{message(error)}</p> : <p className="muted pad">読み込み中…</p>
+}
+
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { ref.current?.showModal() }, [])
+  return (
+    <dialog ref={ref} className={wide ? 'modal wide' : 'modal'} aria-label={title}
+      onCancel={e => { if (e.target === ref.current) { e.preventDefault(); onClose() } }}>
+      <header><h2>{title}</h2><button className="icon" onClick={onClose} aria-label="閉じる">✕</button></header>
+      {children}
+    </dialog>
+  )
+}
+
+/** 送信中の二重送信を防ぎ、失敗を表示するフォーム。 */
+export function Form({ onSubmit, submit, children, extra }: { onSubmit: () => Promise<void>; submit: string; children: ReactNode; extra?: ReactNode }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const handle = async (e: FormEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setBusy(true)
+    setError(undefined)
+    try { await onSubmit() } catch (err) { setError(err) } finally { setBusy(false) }
+  }
+  return (
+    <form onSubmit={handle} className="stack">
+      {children}
+      {error !== undefined && <p className="notice error" role="alert">{message(error)}</p>}
+      <div className="row end">{extra}<button className="primary" disabled={busy}>{submit}</button></div>
+    </form>
+  )
+}
+
+export function Labeled({ label, required, error, hint, children }: { label: string; required?: boolean; error?: string; hint?: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span>{label}{required && <em className="req">必須</em>}</span>
+      {children}
+      {hint && <small className="muted">{hint}</small>}
+      {error && <small className="err" role="alert">{error}</small>}
+    </label>
+  )
+}
+
+export const dateTime = (iso: string) =>
+  new Date(iso).toLocaleString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+
+export const go = (path: string) => { location.hash = '#' + path }
