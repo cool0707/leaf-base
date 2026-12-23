@@ -173,3 +173,20 @@ func TestDirectoryDepartment(t *testing.T) {
 	}
 	e.code(e.SaveDirectorySettings(e.ctx, e.admin, DirectorySettings{Department: DepartmentSource{Mode: "levels", Levels: map[string]string{"zz": "department"}}}), CodeConflict)
 }
+
+func TestServerSettings(t *testing.T) {
+	e := setup(t)
+	if _, ok, err := e.ServerSettings(e.ctx); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	applied := 0
+	apply := func() error { applied++; return nil }
+	st := ServerSettings{Port: 9000, LAN: true}
+	e.code(e.ChangeServerSettings(e.ctx, e.user("u@example.com"), st, apply), CodeForbidden)
+	e.code(e.ChangeServerSettings(e.ctx, e.admin, ServerSettings{Port: 70000}, apply), CodeInvalid)
+	e.ok(e.ChangeServerSettings(e.ctx, e.admin, st, apply))
+	e.code(e.ChangeServerSettings(e.ctx, e.admin, ServerSettings{Port: 1}, func() error { return invalid("使えない") }), CodeInvalid)
+	if got, ok, err := e.ServerSettings(e.ctx); got != st || !ok || err != nil || applied != 1 { // 切り替えに失敗したら保存しない
+		t.Fatalf("%+v %v %v %d", got, ok, err, applied)
+	}
+}

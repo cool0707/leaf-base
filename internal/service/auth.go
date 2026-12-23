@@ -191,7 +191,7 @@ func (s *Service) NeedsSetup(ctx context.Context) (need bool, err error) {
 // Setup は最初の管理者を作る。
 func (s *Service) Setup(ctx context.Context, token, email, name, password string) error {
 	if s.setupToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.setupToken)) != 1 {
-		return fail(CodeForbidden, "セットアップトークンが正しくありません。サーバーのログを確認してください")
+		return fail(CodeForbidden, "セットアップトークンが正しくありません。起動したときに表示されたアドレスを開き直すか、ログにあるトークンを入力してください")
 	}
 	hash, err := s.hashPassword(password)
 	if err != nil {

@@ -6,6 +6,7 @@ import { AppPage } from './AppPage'
 import { Directory } from './Directory'
 import { Login, LoginMethods } from './Login'
 import { OrgPage } from './Org'
+import { Setup, setupDone } from './Setup'
 import { Tasks } from './Tasks'
 import './styles.css'
 import { dateTime, Form, go, Labeled, Modal, Pending, SessionContext, toast, toastError, Toasts, useLoad, useSession } from './ui'
@@ -21,7 +22,7 @@ function Root() {
     try {
       const { needsSetup, auth } = await get<{ needsSetup: boolean; auth: AuthMethods }>('/status')
       setAuth(auth)
-      if (needsSetup) return setState('setup')
+      if (needsSetup || location.hash === setupDone) return setState('setup')
       const [m, u, o] = await Promise.all([get<Me>('/me'), get<UserRef[]>('/users'), get<Org>('/org')])
       setMe(m); setUsers(u); setOrg(o); setState('ready')
     } catch (e) { setState(s => (s === 'login' ? s : 'error')); if ((e as { code?: string }).code === 'unauthorized') setState('login') }
@@ -31,26 +32,11 @@ function Root() {
     <>
       {state === 'loading' && <Pending />}
       {state === 'error' && <div className="gate"><p>サーバーに接続できません</p><button onClick={start}>再試行</button></div>}
-      {state === 'setup' && <Setup done={() => setState('login')} />}
+      {state === 'setup' && <Setup done={start} />}
       {state === 'login' && <Login auth={auth} done={start} />}
       {state === 'ready' && me && <SessionContext value={{ me, users, org, refreshUsers }}><Shell auth={auth} onLogout={() => setState('login')} /></SessionContext>}
       <Toasts />
     </>
-  )
-}
-
-function Setup({ done }: { done: () => void }) {
-  const [v, setV] = useState({ token: '', email: '', displayName: '', password: '' })
-  const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value })
-  return (
-    <div className="gate"><h1>初期設定</h1><p className="muted">最初の管理者を作成します。</p>
-      <Form submit="管理者を作成" onSubmit={async () => { await call('POST', '/setup', { ...v, token: v.token.trim() }); toast('管理者を作成しました。ログインしてください'); done() }}>
-        <Labeled label="セットアップトークン" hint="サーバー起動時のログに表示されています"><input required autoFocus value={v.token} onChange={set('token')} /></Labeled>
-        <Labeled label="メールアドレス"><input type="email" autoComplete="username" required value={v.email} onChange={set('email')} /></Labeled>
-        <Labeled label="表示名"><input required value={v.displayName} onChange={set('displayName')} /></Labeled>
-        <Labeled label="パスワード" hint="10文字以上"><input type="password" autoComplete="new-password" minLength={10} required value={v.password} onChange={set('password')} /></Labeled>
-      </Form>
-    </div>
   )
 }
 

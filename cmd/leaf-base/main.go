@@ -2,13 +2,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,6 +28,7 @@ import (
 type config struct {
 	addr, tlsCert, tlsKey string
 	secureCookie          bool
+	interactive           bool // ダブルクリックで起動された。ブラウザを開き、画面には案内だけを出す
 	logFile               string
 	backupEvery           time.Duration
 	auth                  httpapi.Auth
@@ -49,8 +50,8 @@ func parseConfig(args []string) (c config, err error) {
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return c, fmt.Errorf("環境変数の値が正しくありません: %w", err)
 	}
-	f.StringVar(&c.DataDir, "data", env("LEAF_DATA", "data"), "データディレクトリ (LEAF_DATA)")
-	f.StringVar(&c.addr, "addr", env("LEAF_ADDR", ":8080"), "待受アドレス (LEAF_ADDR)")
+	f.StringVar(&c.DataDir, "data", env("LEAF_DATA", ""), "データディレクトリ。既定は data (LEAF_DATA)")
+	f.StringVar(&c.addr, "addr", env("LEAF_ADDR", ""), "待受アドレス。省略時は画面で保存した設定、なければ :8080 (LEAF_ADDR)")
 	f.StringVar(&c.tlsCert, "tls-cert", env("LEAF_TLS_CERT", ""), "サーバー証明書のPEMファイル (LEAF_TLS_CERT)")
 	f.StringVar(&c.tlsKey, "tls-key", env("LEAF_TLS_KEY", ""), "秘密鍵のPEMファイル (LEAF_TLS_KEY)")
 	f.BoolVar(&c.secureCookie, "secure-cookie", secure, "リバースプロキシでHTTPSを終端する場合に指定 (LEAF_SECURE_COOKIE)")
@@ -59,6 +60,7 @@ func parseConfig(args []string) (c config, err error) {
 	f.DurationVar(&c.backupEvery, "backup-interval", every, "定期バックアップの間隔。0 で無効 (LEAF_BACKUP_INTERVAL)")
 	f.IntVar(&c.BackupKeep, "backup-keep", keep, "バックアップの保持世代数 (LEAF_BACKUP_KEEP)")
 	f.StringVar(&c.BackupCopyTo, "backup-copy-to", env("LEAF_BACKUP_COPY_TO", ""), "バックアップの複製先ディレクトリ (LEAF_BACKUP_COPY_TO)")
+	f.BoolVar(&c.interactive, "open", len(args) == 0 && doubleClicked(), "ブラウザで開く。Windowsでは、ダブルクリックしたときの動作")
 	if err := f.Parse(args); err != nil {
 		return c, err
 	}
@@ -79,8 +81,33 @@ func parseConfig(args []string) (c config, err error) {
 			return c, err
 		}
 	}
-	c.DataDir, err = filepath.Abs(c.DataDir)
-	return c, err
+	if c.DataDir == "" {
+		if c.DataDir, err = defaultData(c.interactive); err != nil {
+			return c, err
+		}
+	}
+	if c.DataDir, err = filepath.Abs(c.DataDir); err != nil {
+		return c, err
+	}
+	if c.interactive {
+		if err := checkPlace(c.DataDir); err != nil {
+			return c, err
+		}
+		if c.logFile == "" { // 案内の画面をログで流さない
+			c.logFile = filepath.Join(c.DataDir, "logs", "leaf-base.log")
+		}
+	}
+	return c, nil
+}
+
+// defaultData は、ダブルクリックなら実行ファイルの隣、それ以外は作業フォルダーの data を返す。
+func defaultData(interactive bool) (string, error) {
+	const name = "data"
+	if _, err := os.Stat(filepath.Join(name, "core.db")); err == nil || !interactive {
+		return name, nil
+	}
+	exe, err := os.Executable()
+	return filepath.Join(filepath.Dir(exe), name), err
 }
 
 func (c *config) loadAuth(path string) error {
@@ -115,10 +142,12 @@ func main() {
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
+	logging := false
 	if err == nil && c.logFile != "" {
 		var lf io.WriteCloser
 		if lf, err = openLog(c.logFile); err == nil {
 			defer lf.Close()
+			logging = true
 			slog.SetDefault(slog.New(slog.NewTextHandler(lf, nil)))
 		}
 	}
@@ -126,8 +155,14 @@ func main() {
 		err = runPlatform(func(ctx context.Context, ready func()) error { return run(ctx, c, ready) })
 	}
 	if err != nil {
-		slog.Error("終了します", "error", err)
+		if logging { // コンソールに同じことを2回出さない
+			slog.Error("終了します", "error", err)
+		}
 		fmt.Fprintln(os.Stderr, "leaf-base:", err)
+		if doubleClicked() { // そのまま終わるとウィンドウが閉じ、理由を読めない
+			fmt.Fprint(os.Stderr, "\nEnterキーを押すと閉じます")
+			bufio.NewReader(os.Stdin).ReadString('\n')
+		}
 		os.Exit(1)
 	}
 }
@@ -144,6 +179,9 @@ func run(ctx context.Context, c config, ready func()) error {
 		return err
 	}
 	lock, err := store.LockDir(c.DataDir)
+	if c.interactive && errors.Is(err, store.ErrInUse) && openRunning(c.DataDir) == nil {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -154,19 +192,22 @@ func run(ctx context.Context, c config, ready func()) error {
 	}
 	defer svc.Close()
 
-	useTLS := c.tlsCert != ""
-	srv := &http.Server{
-		Handler:           httpapi.New(svc, web.Dist(), useTLS || c.secureCookie, c.auth),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
-	}
-	ln, err := net.Listen("tcp", c.addr)
+	ep, err := openEndpoint(ctx, &c, svc)
 	if err != nil {
 		return err
 	}
-	slog.Info("起動しました", "addr", ln.Addr().String(), "https", useTLS, "data", c.DataDir)
+	useTLS := c.tlsCert != ""
+	handler := httpapi.New(svc, web.Dist(), useTLS || c.secureCookie, c.auth, ep)
+	ep.newServer = func() *http.Server {
+		return &http.Server{
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+		}
+	}
+	slog.Info("起動しました", "addr", ep.ln.Addr().String(), "https", useTLS, "data", c.DataDir)
 	if t := svc.SetupToken(); t != "" {
 		slog.Info("初期管理者が未作成です。ブラウザで開き、次のセットアップトークンを入力してください", "token", t)
 	}
@@ -178,23 +219,41 @@ func run(ctx context.Context, c config, ready func()) error {
 	if c.backupEvery > 0 {
 		wg.Go(func() { svc.RunBackups(bg, c.backupEvery) })
 	}
-	served := make(chan error, 1)
-	go func() {
-		if useTLS {
-			served <- srv.ServeTLS(ln, c.tlsCert, c.tlsKey)
-		} else {
-			served <- srv.Serve(ln)
+	announce := func(token string) {
+		u := ep.localURL(token)
+		if err := os.WriteFile(addressFile(c.DataDir), []byte(u), 0o600); err != nil {
+			slog.Warn("アドレスを記録できません", "error", err)
 		}
-	}()
+		if c.interactive {
+			fmt.Printf("\n  このパソコンから    %s\n", u)
+			for _, u := range ep.lanURLs() {
+				fmt.Printf("  ほかのパソコンから  %s\n", u)
+			}
+		}
+	}
+	if c.interactive {
+		fmt.Println("leaf-base を起動しました。ブラウザが開かないときは、次のアドレスを開いてください。")
+	}
+	first := ep.localURL(svc.SetupToken())
+	announce(svc.SetupToken())
+	defer os.Remove(addressFile(c.DataDir))
+	ep.moved = func() { announce("") }
+	ep.serve()
 	ready()
+	if c.interactive {
+		fmt.Printf("\n  データの保存先      %s\n\nこのウィンドウを閉じると leaf-base が止まります。使っている間は開いたままにしてください。\n", c.DataDir)
+		if err := openBrowser(first); err != nil {
+			slog.Warn("ブラウザを開けません", "error", err)
+		}
+	}
 
 	select {
-	case err = <-served:
+	case err = <-ep.failed:
 	case <-ctx.Done():
 		slog.Info("停止します")
 		// 処理中のリクエストを終えてから閉じる
 		sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		err = srv.Shutdown(sctx)
+		err = ep.shutdown(sctx)
 		cancel()
 	}
 	stop()

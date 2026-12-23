@@ -77,3 +77,6 @@ textarea { width: 100%; resize: vertical } :focus-visible { outline: 2px solid v
 .grant { border-top: 1px solid var(--line); padding-top: 10px } .grant select { width: auto } .grant > .end { margin-left: auto } .directory .link { color: var(--accent) } .directory .notice.change { margin-top: 0 } .directory .row > .field { flex: 1 }
 .sheet .nested { margin-left: 8.5em } .nested .name { width: 4em }
 @media (max-width: 720px) { .sheet .nested { margin-left: 16px } }
+.gate.wide { max-width: 480px; margin-top: 8vh } .gate.wide p { margin: 0 } .sheet ul { margin: 0; padding-left: 20px } .sheet code { user-select: all }
+.steps { list-style: none; display: flex; gap: 8px; margin: 0; padding: 0; counter-reset: step } .steps li { counter-increment: step; flex: 1; padding-top: 6px; border-top: 3px solid var(--line); color: var(--muted) } .steps li::before { content: counter(step) '. ' } .steps li.past, .steps li[aria-current] { border-color: var(--accent) } .steps li[aria-current] { color: inherit; font-weight: 600 }
+input[type=radio] { accent-color: var(--accent) } .choices { border: 0; padding: 0; gap: 12px } .choices legend { padding: 0; font-weight: 600; margin-bottom: 8px } .choices .check { align-items: flex-start } .choices small { display: block }

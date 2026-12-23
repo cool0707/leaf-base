@@ -71,7 +71,7 @@ func TestOIDC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h = New(svc, fstest.MapFS{"index.html": {Data: []byte("<html>")}}, false, Auth{OIDC: o, OIDCLabel: "会社", PublicURL: srv.URL})
+	h = New(svc, fstest.MapFS{"index.html": {Data: []byte("<html>")}}, false, Auth{OIDC: o, OIDCLabel: "会社", PublicURL: srv.URL}, nil)
 
 	browser := func() *http.Client {
 		jar, _ := cookiejar.New(nil)

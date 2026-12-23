@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -27,12 +28,26 @@ type api struct {
 	auth         Auth
 }
 
+// ServerInfo は接続の受け付け方。Fixed なら画面からは変えられない。
+type ServerInfo struct {
+	service.ServerSettings
+	Fixed   bool     `json:"fixed"`
+	Console bool     `json:"console"` // コンソールを閉じると止まる
+	URLs    []string `json:"urls"`    // ほかのパソコンから開くアドレス
+}
+
+// Server は待受の状態を返し、切り替える。
+type Server interface {
+	Info() ServerInfo
+	Change(service.ServerSettings) error
+}
+
 type handler func(w http.ResponseWriter, r *http.Request) (any, error)
 type authed func(r *http.Request, a service.Actor) (any, error)
 
 // New はAPIとフロントエンドを提供するハンドラーを返す。
 // secureCookie は HTTPS で提供する場合(リバースプロキシでの終端を含む)に true にする。
-func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth) http.Handler {
+func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth, server Server) http.Handler {
 	h := &api{svc, secureCookie, auth}
 	mux := http.NewServeMux()
 	open := func(pattern string, fn handler) { mux.HandleFunc(pattern, h.wrap(fn)) }
@@ -157,6 +172,28 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth) http.
 			return nil, err
 		}
 		return svc.TestDirectory(r.Context(), a, in.Username, in.Password, in.Target, in.Settings)
+	})
+	on("GET /api/admin/server", func(_ *http.Request, a service.Actor) (any, error) {
+		if !a.IsAdmin() {
+			return nil, &service.Error{Code: service.CodeForbidden, Message: "この操作を行う権限がありません"}
+		}
+		return server.Info(), nil
+	})
+	on("PUT /api/admin/server", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[service.ServerSettings](r)
+		if err != nil {
+			return nil, err
+		}
+		if server.Info().Fixed {
+			return nil, &service.Error{Code: service.CodeConflict, Message: "起動時の引数で指定されているため、画面からは変更できません"}
+		}
+		if ip, err := netip.ParseAddrPort(r.RemoteAddr); !in.LAN && (err != nil || !ip.Addr().Unmap().IsLoopback()) {
+			return nil, &service.Error{Code: service.CodeInvalid, Message: "「このパソコンだけ」にすると今の画面が使えなくなります。サーバーのパソコンで開いて変更してください"}
+		}
+		if err := svc.ChangeServerSettings(r.Context(), a, in, func() error { return server.Change(in) }); err != nil {
+			return nil, err
+		}
+		return server.Info(), nil
 	})
 	on("GET /api/admin/backups", func(_ *http.Request, a service.Actor) (any, error) { return svc.ListBackups(a) })
 	on("POST /api/admin/backups", func(r *http.Request, a service.Actor) (any, error) {

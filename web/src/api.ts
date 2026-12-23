@@ -45,6 +45,8 @@ export interface RestorePoint { name: string; createdAt: string; kind: 'merge' |
 export interface UserRef { id: string; displayName: string; active: boolean; departmentId: string; title: string }
 /** 部署の段階(局・部・課など)。並び順が上下関係を表す。 */
 export interface OrgLevel { id: string; name: string }
+/** 接続の受け付け方。fixed は起動時の引数で決められていて、画面から変えられないこと、console は画面を閉じると止まることを表す。 */
+export interface ServerInfo { port: number; lan: boolean; fixed: boolean; console: boolean; urls: string[] }
 export interface Department { id: string; parentId: string; levelId: string; name: string }
 export interface Org { levels: OrgLevel[]; departments: Department[] }
 export interface DepartmentSource { mode: '' | 'levels' | 'split'; levels?: Record<string, string>; attribute?: string; separator?: string }

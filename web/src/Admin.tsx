@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { call, get, type AppInfo, type LoginMethod, type Permission, type Role, type User } from './api'
+import { call, get, type AppInfo, type LoginMethod, type Permission, type Role, type ServerInfo, type User } from './api'
+import { ServerForm, ServerURLs } from './Setup'
 import { Form, go, Labeled, Modal, orgTree, Pending, toast, toastError, useLoad, usePosition, useSession } from './ui'
 
 const actionLabels: Record<string, string> = { 'record.read': '閲覧', 'branch.write': '閲覧・ブランチで編集', 'record.write': '閲覧・編集', 'branch.merge': '閲覧・ブランチの承認', 'app.manage': 'アプリの管理', 'system.admin': 'システム管理' }
@@ -29,6 +30,7 @@ export function Admin({ directory }: { directory: boolean }) {
       <div className="row between"><h1>ロール</h1><button onClick={() => setRole({ id: '', name: '', permissions: [] })}>ロールを追加</button></div>
       <table className="plain"><tbody>{roles.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.permissions.map(p => <span className="chip" key={p.appId + p.action}>{p.action === 'system.admin' ? '' : appName(p.appId) + ': '}{actionLabels[p.action]}</span>)}</td>
         <td className="row end"><button onClick={() => setRole(r)}>編集</button></td></tr>)}</tbody></table>
+      <ServerSection />
       <div className="row between"><h1>部署</h1><button onClick={() => go('/admin/org')}>設定</button></div>
       {directory && <><div className="row between"><h1>Active Directoryとの対応</h1><button onClick={() => go('/admin/directory')}>設定</button></div>
         <p className="muted">ADのグループや属性に応じて、ロール・部署・役職を自動で付けます。</p></>}
@@ -40,6 +42,17 @@ export function Admin({ directory }: { directory: boolean }) {
       {role && <RoleForm role={role} apps={apps} onClose={() => setRole(undefined)} saved={reload} />}
     </main>
   )
+}
+
+function ServerSection() {
+  const { data, error, reload } = useLoad(() => get<ServerInfo>('/admin/server'), [])
+  const [editing, setEditing] = useState(false)
+  return <>
+    <div className="row between"><h1>接続</h1>{data && !data.fixed && <button onClick={() => setEditing(true)}>変更</button>}</div>
+    {!data ? <Pending error={error} /> : data.fixed ? <p className="muted">サーバーの起動時の引数で決められています。</p>
+      : data.lan ? <ServerURLs info={data} /> : <p>サーバーのパソコンからだけ開けます(ポート{data.port})。</p>}
+    {editing && data && <Modal title="接続" onClose={() => setEditing(false)}><ServerForm initial={data} submit="保存" done={() => { setEditing(false); toast('保存しました'); void reload() }} /></Modal>}
+  </>
 }
 
 function UserForm({ user, roles, onClose, saved }: { user?: User; roles: Role[]; onClose: () => void; saved: () => Promise<void> }) {
