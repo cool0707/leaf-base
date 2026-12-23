@@ -75,3 +75,5 @@ textarea { width: 100%; resize: vertical } :focus-visible { outline: 2px solid v
 .sheet { border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; align-items: stretch; flex: none } .directory > form { flex: none } .sheet h2 { margin: 0; font-size: 1.05em } .sheet p { margin: 0 } .sheet > button { align-self: flex-start }
 .directory fieldset { align-items: stretch; padding: 12px 14px } .condition { flex-wrap: wrap } .condition input, .condition select { width: auto } .condition input { flex: 1 1 180px } .condition .name { width: 8em } .and { display: flex; flex-direction: column; gap: 8px }
 .grant { border-top: 1px solid var(--line); padding-top: 10px } .grant select { width: auto } .grant > .end { margin-left: auto } .directory .link { color: var(--accent) } .directory .notice.change { margin-top: 0 } .directory .row > .field { flex: 1 }
+.sheet .nested { margin-left: 8.5em } .nested .name { width: 4em }
+@media (max-width: 720px) { .sheet .nested { margin-left: 16px } }

@@ -6,6 +6,7 @@ import (
 	"net/mail"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cool0707/leaf-base/internal/store"
 )
@@ -15,6 +16,9 @@ type UserRef struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"displayName"`
 	Active      bool   `json:"active"`
+
+	DepartmentID string `json:"departmentId"` // 所属なしは空
+	Title        string `json:"title"`        // 役職
 }
 
 type User struct {
@@ -32,6 +36,9 @@ type UserInput struct {
 	RoleIDs     []string `json:"roleIds"`
 	Password    string   `json:"password"` // 更新時は空なら変更しない
 	Active      bool     `json:"active"`
+
+	DepartmentID string `json:"departmentId"`
+	Title        string `json:"title"`
 }
 
 func (in *UserInput) normalize() error {
@@ -43,6 +50,9 @@ func (in *UserInput) normalize() error {
 	if in.DisplayName == "" {
 		return invalid("表示名を入力してください")
 	}
+	if in.Title = strings.TrimSpace(in.Title); utf8.RuneCountInString(in.Title) > maxOrgName {
+		return invalid("役職は%d文字以内にしてください", maxOrgName)
+	}
 	return nil
 }
 
@@ -50,9 +60,9 @@ func (in *UserInput) normalize() error {
 func (s *Service) ListUserRefs(ctx context.Context) (out []UserRef, err error) {
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(r *sql.Rows) (u UserRef, err error) {
-			err = r.Scan(&u.ID, &u.DisplayName, &u.Active)
+			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.DepartmentID, &u.Title)
 			return
-		}, "SELECT id, display_name, status = 'active' FROM users ORDER BY display_name, id")
+		}, "SELECT id, display_name, status = 'active', coalesce(department_id, ''), title FROM users ORDER BY display_name, id")
 		return err
 	})
 	return
@@ -65,11 +75,11 @@ func (s *Service) ListUsers(ctx context.Context, a Actor) (out []User, err error
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(r *sql.Rows) (u User, err error) {
 			var roles, auto, logins string
-			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.Email, &u.CreatedAt, &roles, &auto, &logins)
+			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.DepartmentID, &u.Title, &u.Email, &u.CreatedAt, &roles, &auto, &logins)
 			u.Logins = splitList(logins)
 			u.RoleIDs, u.AutoRoles = splitList(roles), splitList(auto)
 			return
-		}, `SELECT id, display_name, status = 'active', email, created_at,
+		}, `SELECT id, display_name, status = 'active', coalesce(department_id, ''), title, email, created_at,
 			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id AND source = 'manual'), ''),
 			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id AND source = 'directory'), ''), `+loginsSQL+` FROM users u ORDER BY display_name, id`)
 		return err
@@ -81,9 +91,14 @@ func insertUser(ctx context.Context, tx *sql.Tx, id string, in UserInput, hash s
 	if err := in.normalize(); err != nil {
 		return err
 	}
+	if in.DepartmentID != "" {
+		if err := departmentExists(ctx, tx, in.DepartmentID); err != nil {
+			return err
+		}
+	}
 	now := store.Now()
-	_, err := tx.ExecContext(ctx, `INSERT INTO users (id,email,display_name,password_hash,created_at,updated_at) VALUES (?,?,?,?,?,?)`,
-		id, in.Email, in.DisplayName, hash, now, now)
+	_, err := tx.ExecContext(ctx, `INSERT INTO users (id,email,display_name,password_hash,created_at,updated_at,department_id,title) VALUES (?,?,?,?,?,?,?,?)`,
+		id, in.Email, in.DisplayName, hash, now, now, null(in.DepartmentID), in.Title)
 	if store.IsUnique(err) {
 		return fail(CodeConflict, "このメールアドレスは既に登録されています")
 	}
@@ -149,8 +164,13 @@ func (s *Service) UpdateUser(ctx context.Context, a Actor, id string, in UserInp
 		status = "disabled"
 	}
 	return s.core.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, "UPDATE users SET email = ?, display_name = ?, status = ?, updated_at = ? WHERE id = ?",
-			in.Email, in.DisplayName, status, store.Now(), id)
+		if in.DepartmentID != "" {
+			if err := departmentExists(ctx, tx, in.DepartmentID); err != nil {
+				return err
+			}
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE users SET email = ?, display_name = ?, status = ?, department_id = ?, title = ?, updated_at = ? WHERE id = ?",
+			in.Email, in.DisplayName, status, null(in.DepartmentID), in.Title, store.Now(), id)
 		if store.IsUnique(err) {
 			return fail(CodeConflict, "このメールアドレスは既に登録されています")
 		}

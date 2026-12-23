@@ -171,7 +171,8 @@ func (s *Service) loginExternal(ctx context.Context, id Identity, st *directoryS
 		if err != nil {
 			return err
 		}
-		if userID == "" {
+		created := userID == ""
+		if created {
 			as := id
 			if st != nil {
 				as = st.profile(id)
@@ -183,7 +184,7 @@ func (s *Service) loginExternal(ctx context.Context, id Identity, st *directoryS
 			return fail(CodeForbidden, "このアカウントは無効です。管理者に連絡してください")
 		}
 		if st != nil {
-			if err := applyDirectory(ctx, tx, userID, id, st); err != nil {
+			if err := applyDirectory(ctx, tx, userID, id, st, created); err != nil {
 				return err
 			}
 		}
@@ -272,7 +273,7 @@ func (s *Service) linkExternal(ctx context.Context, a Actor, id Identity, st *di
 			return err
 		}
 		if st != nil {
-			if err := applyDirectory(ctx, tx, a.ID, id, st); err != nil {
+			if err := applyDirectory(ctx, tx, a.ID, id, st, false); err != nil {
 				return err
 			}
 		}

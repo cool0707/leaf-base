@@ -1,10 +1,11 @@
 import { StrictMode, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
-import { call, can, get, setUnauthorizedHandler, type AppInfo, type AuthMethods, type Me, type Notice, type UserRef } from './api'
+import { call, can, get, setUnauthorizedHandler, type AppInfo, type AuthMethods, type Me, type Notice, type Org, type UserRef } from './api'
 import { AppPage } from './AppPage'
 import { Directory } from './Directory'
 import { Login, LoginMethods } from './Login'
+import { OrgPage } from './Org'
 import { Tasks } from './Tasks'
 import './styles.css'
 import { dateTime, Form, go, Labeled, Modal, Pending, SessionContext, toast, toastError, Toasts, useLoad, useSession } from './ui'
@@ -13,15 +14,16 @@ function Root() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'ready' | 'error'>('loading')
   const [me, setMe] = useState<Me>()
   const [users, setUsers] = useState<UserRef[]>([])
+  const [org, setOrg] = useState<Org>({ levels: [], departments: [] })
   const [auth, setAuth] = useState<AuthMethods>({})
-  const refreshUsers = useCallback(() => { get<UserRef[]>('/users').then(setUsers).catch(toastError) }, [])
+  const refreshUsers = useCallback(() => { Promise.all([get<UserRef[]>('/users'), get<Org>('/org')]).then(([u, o]) => { setUsers(u); setOrg(o) }).catch(toastError) }, [])
   const start = useCallback(async () => {
     try {
       const { needsSetup, auth } = await get<{ needsSetup: boolean; auth: AuthMethods }>('/status')
       setAuth(auth)
       if (needsSetup) return setState('setup')
-      const [m, u] = await Promise.all([get<Me>('/me'), get<UserRef[]>('/users')])
-      setMe(m); setUsers(u); setState('ready')
+      const [m, u, o] = await Promise.all([get<Me>('/me'), get<UserRef[]>('/users'), get<Org>('/org')])
+      setMe(m); setUsers(u); setOrg(o); setState('ready')
     } catch (e) { setState(s => (s === 'login' ? s : 'error')); if ((e as { code?: string }).code === 'unauthorized') setState('login') }
   }, [])
   useEffect(() => { setUnauthorizedHandler(() => setState('login')); void start() }, [start])
@@ -31,7 +33,7 @@ function Root() {
       {state === 'error' && <div className="gate"><p>サーバーに接続できません</p><button onClick={start}>再試行</button></div>}
       {state === 'setup' && <Setup done={() => setState('login')} />}
       {state === 'login' && <Login auth={auth} done={start} />}
-      {state === 'ready' && me && <SessionContext value={{ me, users, refreshUsers }}><Shell auth={auth} onLogout={() => setState('login')} /></SessionContext>}
+      {state === 'ready' && me && <SessionContext value={{ me, users, org, refreshUsers }}><Shell auth={auth} onLogout={() => setState('login')} /></SessionContext>}
       <Toasts />
     </>
   )
@@ -77,7 +79,7 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
           <button onClick={() => setChanging(true)}>パスワード変更</button>
           <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></Menu>
       </header>
-      {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'admin' ? (a === 'directory' && auth.ad ? <Directory /> : <Admin directory={!!auth.ad} />) : <Home />}
+      {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'admin' ? (a === 'org' ? <OrgPage /> : a === 'directory' && auth.ad ? <Directory /> : <Admin directory={!!auth.ad} />) : <Home />}
       {changing && <PasswordModal onClose={() => setChanging(false)} />}
       {linking && <LoginMethods auth={auth} onClose={() => setLinking(false)} />}
     </div>

@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
-import { call, get, type DirectoryCatalog, type DirectoryCondition, type DirectoryRule, type DirectorySettings, type DirectoryTest, type Role } from './api'
-import { Form, Labeled, Pending, toast, useLoad } from './ui'
+import { call, get, type DirectoryCatalog, type DirectoryCondition, type DirectoryRule, type DirectorySettings, type DirectoryTest, type DepartmentSource, type Role } from './api'
+import { Form, Labeled, Pending, toast, useLoad, useSession } from './ui'
 
 /** 選択肢に最初から出す属性。これ以外も、名前を入力すれば使える。 */
 const attributeLabels: Record<string, string> = {
@@ -11,12 +11,12 @@ const opLabels = { equals: 'と同じ', prefix: 'で始まる', contains: 'を�
 const ruleAttributes = ['department', 'title', 'company', 'division', 'departmentNumber', 'employeeType', 'employeeID', 'employeeNumber', 'description']
 const attributeText = (name: string) => (attributeLabels[name] ? `${attributeLabels[name]}(${name})` : name)
 
-function AttributeSelect({ label, value, names, catalog, onChange }: { label: string; value: string; names: string[]; catalog?: DirectoryCatalog; onChange: (v: string) => void }) {
-  const [other, setOther] = useState(!names.includes(value))
+function AttributeSelect({ label, value, names, none, catalog, onChange }: { label: string; value: string; names: string[]; none?: string; catalog?: DirectoryCatalog; onChange: (v: string) => void }) {
+  const [other, setOther] = useState(!names.includes(value) && !(none && !value))
   const list = useId()
   return <>
-    <select aria-label={label} value={other ? '' : value} onChange={e => { setOther(e.target.value === ''); onChange(e.target.value) }}>
-      {names.map(n => <option key={n} value={n}>{attributeText(n)}</option>)}<option value="">その他の属性…</option></select>
+    <select aria-label={label} value={other ? 'other:' : value} onChange={e => { const o = e.target.value === 'other:'; setOther(o); onChange(o ? '' : e.target.value) }}>
+      {none && <option value="">{none}</option>}{names.map(n => <option key={n} value={n}>{attributeText(n)}</option>)}<option value="other:">その他の属性…</option></select>
     {other && <><input aria-label={label + 'の名前'} placeholder="例: extensionAttribute1" required list={list} value={value} onChange={e => onChange(e.target.value.trim())} />
       <datalist id={list}>{catalog?.attributes.map(a => <option key={a} value={a}>{attributeLabels[a]}</option>)}</datalist></>}
   </>
@@ -58,14 +58,36 @@ let lastKey = 0
 const newKey = () => ++lastKey
 const withKeys = (rules: DirectoryRule[]) => rules.map(r => ({ ...r, key: newKey(), conditions: r.conditions.map(c => ({ c, key: newKey() })) }))
 
+const orgAttributes = ['department', 'company', 'division', 'departmentNumber', 'description']
+const separators: Record<string, string> = { '/': '/(スラッシュ)', ' ': '空白', '・': '・(中点)', '-': '-(ハイフン)', '_': '_(下線)', '>': '>', ',': ',(カンマ)' }
+
+function DepartmentSourceEditor({ v, catalog, onChange }: { v: DepartmentSource; catalog?: DirectoryCatalog; onChange: (v: DepartmentSource) => void }) {
+  const { org } = useSession()
+  const sample = v.mode === 'split' && v.attribute ? catalog?.values[v.attribute.toLowerCase()]?.slice(0, 3).map(x => x.value).join('、') : ''
+  return <>
+    <div className="row condition"><span className="name">部署</span><select aria-label="部署の決め方" value={v.mode} onChange={e => {
+      const mode = e.target.value as DepartmentSource['mode']
+      onChange(mode === 'split' ? { mode, attribute: 'department', separator: '/' } : mode === 'levels' ? { mode, levels: {} } : { mode })
+    }}><option value="">使わない</option><option value="levels">段階ごとに属性を選ぶ</option><option value="split">1つの属性を区切って使う</option></select></div>
+    {v.mode === 'levels' && org.levels.map(l => <div className="row condition nested" key={l.id}><span className="name">{l.name}</span>
+      <AttributeSelect label={l.name + 'にする属性'} none="なし" value={v.levels?.[l.id] ?? ''} names={orgAttributes} catalog={catalog} onChange={a => onChange({ ...v, levels: { ...v.levels, [l.id]: a } })} /></div>)}
+    {v.mode === 'split' && <><div className="row condition nested"><AttributeSelect label="部署にする属性" value={v.attribute ?? ''} names={orgAttributes} catalog={catalog} onChange={attribute => onChange({ ...v, attribute })} /><span>を</span>
+      <select aria-label="区切り文字" value={v.separator} onChange={e => onChange({ ...v, separator: e.target.value })}>{Object.entries(separators).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><span>で区切る</span></div>
+      <p className="muted nested">左から順に {org.levels.map(l => l.name).join('、')} とします。{sample && `今の値の例: ${sample}`}</p></>}
+    {v.mode !== '' && <p className="muted nested">leaf-baseにない部署は、ログインしたときに自動で追加します。</p>}
+  </>
+}
+
 function Editor({ initial, roles }: { initial: DirectorySettings; roles: Role[] }) {
-  const [profile, setProfile] = useState({ displayName: initial.displayName, email: initial.email, sync: initial.sync })
+  const { org } = useSession()
+  const [profile, setProfile] = useState({ displayName: initial.displayName, email: initial.email, title: initial.title, department: initial.department, sync: initial.sync })
   const [rules, setRules] = useState(() => withKeys(initial.rules))
   const [cred, setCred] = useState({ username: '', password: '' }) // この画面を閉じるまでだけ持つ
   const [catalog, setCatalog] = useState<DirectoryCatalog>()
   const [target, setTarget] = useState('')
   const [result, setResult] = useState<DirectoryTest>()
-  const settings = (): DirectorySettings => ({ ...profile, rules: rules.map(r => ({ roleId: r.roleId, conditions: r.conditions.map(x => x.c) })) })
+  const levels = Object.fromEntries(org.levels.flatMap(l => { const a = profile.department.levels?.[l.id]; return a ? [[l.id, a]] : [] })) // 削除された段階は送らない
+  const settings = (): DirectorySettings => ({ ...profile, department: profile.department.mode === 'levels' ? { mode: 'levels', levels } : profile.department, rules: rules.map(r => ({ roleId: r.roleId, conditions: r.conditions.map(x => x.c) })) })
   const patch = (key: number, fn: (r: (typeof rules)[number]) => (typeof rules)[number]) => { setResult(undefined); setRules(rules.map(r => (r.key === key ? fn(r) : r))) }
   const blank = (): DirectoryCondition => ({ kind: 'attribute', attribute: 'department', op: 'equals', value: '' })
   const isAdmin = (id: string) => roles.find(r => r.id === id)?.permissions.some(p => p.action === 'system.admin')
@@ -86,7 +108,9 @@ function Editor({ initial, roles }: { initial: DirectorySettings; roles: Role[] 
         <section className="sheet"><h2>ユーザー情報</h2>
           <div className="row condition"><span className="name">表示名</span><AttributeSelect label="表示名にする属性" value={profile.displayName} names={['displayName', 'cn', 'sn', 'givenName', 'sAMAccountName']} catalog={catalog} onChange={displayName => setProfile({ ...profile, displayName })} /></div>
           <div className="row condition"><span className="name">メールアドレス</span><AttributeSelect label="メールアドレスにする属性" value={profile.email} names={['mail', 'userPrincipalName']} catalog={catalog} onChange={email => setProfile({ ...profile, email })} /></div>
-          <label className="check"><input type="checkbox" checked={profile.sync} onChange={e => setProfile({ ...profile, sync: e.target.checked })} />ADでログインするたびに更新する(外すと、最初の登録のときだけ使います)</label>
+          <div className="row condition"><span className="name">役職</span><AttributeSelect label="役職にする属性" none="使わない" value={profile.title} names={['title', 'employeeType', 'description']} catalog={catalog} onChange={title => setProfile({ ...profile, title })} /></div>
+          <DepartmentSourceEditor v={profile.department} catalog={catalog} onChange={department => { setResult(undefined); setProfile({ ...profile, department }) }} />
+          <label className="check"><input type="checkbox" checked={profile.sync} onChange={e => setProfile({ ...profile, sync: e.target.checked })} />ADでログインするたびに更新する(外すと最初の登録のときだけ使い、すでにいるユーザーには反映しません)</label>
         </section>
 
         <section className="sheet"><h2>ロールの自動割り当て</h2>
@@ -111,6 +135,8 @@ function Editor({ initial, roles }: { initial: DirectorySettings; roles: Role[] 
         {result && <table className="plain" aria-label="調べた結果"><tbody>
           <tr><th>付くロール</th><td>{result.roleIds.map(id => roles.find(r => r.id === id)?.name).join('、') || 'なし'}</td></tr>
           <tr><th>表示名</th><td>{result.displayName}</td></tr><tr><th>メールアドレス</th><td>{result.email}</td></tr>
+          {profile.department.mode !== '' && <tr><th>部署</th><td>{result.department.map(p => `${p.name}(${org.levels.find(l => l.id === p.levelId)?.name})`).join(' / ') || 'なし'}</td></tr>}
+          {profile.title && <tr><th>役職</th><td>{result.title || 'なし'}</td></tr>}
           {Object.entries(result.attributes).map(([k, v]) => <tr key={k}><th>{attributeText(k)}</th><td>{v.join('、') || <span className="muted">値なし</span>}</td></tr>)}</tbody></table>}
       </section>
     </main>

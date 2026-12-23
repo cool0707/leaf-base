@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { get, type Field, type FieldType, type RecPage, type Value } from './api'
-import { BranchContext, dateTime, useSession, useUserName } from './ui'
+import { BranchContext, dateTime, UserOptions, useUserName } from './ui'
 
 export const typeLabels: Record<FieldType, string> = {
   text: '文字列(1行)', longtext: '文字列(複数行)', integer: '整数', decimal: '小数・金額', boolean: 'チェック',
@@ -44,7 +44,6 @@ interface InputProps {
 }
 
 export function FieldInput({ appId, field, value, refs, onChange, autoFocus, invalid }: InputProps) {
-  const { users } = useSession()
   const common = { autoFocus, 'aria-label': field.label, 'aria-invalid': invalid || undefined }
   const text = value === null || value === undefined ? '' : String(value)
   switch (field.type) {
@@ -72,7 +71,7 @@ export function FieldInput({ appId, field, value, refs, onChange, autoFocus, inv
     case 'user':
       return <select {...common} value={text} onChange={e => onChange(e.target.value || null)}>
         <option value=""></option>
-        {users.filter(u => u.active || u.id === text).map(u => <option key={u.id} value={u.id}>{u.displayName}{u.active ? '' : '(無効)'}</option>)}
+        <UserOptions selected={text} />
       </select>
     case 'relation':
       return <RelationInput {...{ appId, field, value, refs, onChange, autoFocus, invalid }} />

@@ -82,6 +82,27 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth) http.
 
 	// ユーザー・ロール・バックアップ
 	on("GET /api/users", func(r *http.Request, _ service.Actor) (any, error) { return svc.ListUserRefs(r.Context()) })
+	on("GET /api/org", func(r *http.Request, _ service.Actor) (any, error) { return svc.Org(r.Context()) })
+	on("PUT /api/admin/org-levels", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[[]service.OrgLevel](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.SaveOrgLevels(r.Context(), a, in)
+	})
+	saveDepartment := func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[service.Department](r)
+		if err != nil {
+			return nil, err
+		}
+		in.ID = r.PathValue("id")
+		return created(svc.SaveDepartment(r.Context(), a, in))
+	}
+	on("POST /api/admin/departments", saveDepartment)
+	on("PUT /api/admin/departments/{id}", saveDepartment)
+	on("DELETE /api/admin/departments/{id}", func(r *http.Request, a service.Actor) (any, error) {
+		return nil, svc.DeleteDepartment(r.Context(), a, r.PathValue("id"))
+	})
 	on("GET /api/admin/users", func(r *http.Request, a service.Actor) (any, error) { return svc.ListUsers(r.Context(), a) })
 	on("POST /api/admin/users", func(r *http.Request, a service.Actor) (any, error) {
 		in, err := body[service.UserInput](r)

@@ -55,10 +55,12 @@ type DirectoryValue struct {
 
 // DirectorySettings はADと leaf-base の対応。
 type DirectorySettings struct {
-	DisplayName string          `json:"displayName"` // 表示名にする属性
-	Email       string          `json:"email"`       // メールアドレスにする属性
-	Sync        bool            `json:"sync"`        // 登録時だけでなく、ログインのたびに反映する
-	Rules       []DirectoryRule `json:"rules"`
+	DisplayName string           `json:"displayName"` // 表示名にする属性
+	Email       string           `json:"email"`       // メールアドレスにする属性
+	Title       string           `json:"title"`       // 役職にする属性。空なら使わない
+	Department  DepartmentSource `json:"department"`
+	Sync        bool             `json:"sync"` // 登録時だけでなく、ログインのたびに反映する
+	Rules       []DirectoryRule  `json:"rules"`
 }
 
 // DirectoryRule は、すべての条件に当てはまる人に付けるロール。
@@ -129,6 +131,14 @@ func (d *DirectorySettings) normalize() error {
 	if err := cmp.Or(checkAttribute(d.DisplayName), checkAttribute(d.Email)); err != nil {
 		return err
 	}
+	if d.Title = strings.TrimSpace(d.Title); d.Title != "" {
+		if err := checkAttribute(d.Title); err != nil {
+			return err
+		}
+	}
+	if err := d.Department.normalize(); err != nil {
+		return err
+	}
 	if d.Rules == nil {
 		d.Rules = []DirectoryRule{}
 	}
@@ -169,13 +179,21 @@ func (d *DirectorySettings) normalize() error {
 
 // query は、この対応を調べるのに必要な内容。
 func (d *DirectorySettings) query() DirectoryQuery {
-	q := DirectoryQuery{Attrs: []string{d.DisplayName, d.Email}}
+	var q DirectoryQuery
+	add := func(a string) {
+		if a != "" && !slices.ContainsFunc(q.Attrs, func(b string) bool { return strings.EqualFold(a, b) }) {
+			q.Attrs = append(q.Attrs, a)
+		}
+	}
+	for _, a := range append([]string{d.DisplayName, d.Email, d.Title}, d.Department.attrs()...) {
+		add(a)
+	}
 	for _, r := range d.Rules {
 		for _, c := range r.Conditions {
 			if c.Kind == "group" {
 				q.Groups = true
-			} else if !slices.ContainsFunc(q.Attrs, func(a string) bool { return strings.EqualFold(a, c.Attribute) }) {
-				q.Attrs = append(q.Attrs, c.Attribute)
+			} else {
+				add(c.Attribute)
 			}
 		}
 	}
@@ -218,15 +236,7 @@ func (d *DirectorySettings) roles(id Identity) []string {
 
 // profile は、選んだ属性の値を表示名とメールアドレスにする。値がなければ認証基盤が決めたものを使う。
 func (d *DirectorySettings) profile(id Identity) Identity {
-	first := func(attr, def string) string {
-		for _, v := range id.Attrs[strings.ToLower(attr)] {
-			if v = strings.TrimSpace(v); v != "" {
-				return v
-			}
-		}
-		return def
-	}
-	id.Name, id.Email = first(d.DisplayName, id.Name), first(d.Email, id.Email)
+	id.Name, id.Email = cmp.Or(id.attr(d.DisplayName), id.Name), cmp.Or(id.attr(d.Email), id.Email)
 	return id
 }
 
@@ -289,19 +299,28 @@ func (s *Service) SaveDirectorySettings(ctx context.Context, a Actor, d Director
 				return invalid("割り当て%dのロールを選んでください", i+1)
 			}
 		}
+		levels, err := orgLevels(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for id := range d.Department.Levels {
+			if levelIndex(levels, id) < 0 {
+				return fail(CodeConflict, "部署の段階が変更されました。開き直してください")
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO settings VALUES ('directory',?,?,?)
 			ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
 			string(raw), a.ID, store.Now()); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM user_roles WHERE source = 'directory'
+		_, err = tx.ExecContext(ctx, `DELETE FROM user_roles WHERE source = 'directory'
 			AND role_id NOT IN (SELECT value ->> 'roleId' FROM json_each(?, '$.rules'))`, string(raw))
 		return err
 	})
 }
 
-// applyDirectory は、確認した本人の属性とグループを利用者に反映する。
-func applyDirectory(ctx context.Context, tx *sql.Tx, userID string, id Identity, st *directoryState) error {
+// applyDirectory は、確認した本人の属性とグループを利用者に反映する。created は、今登録したばかりか。
+func applyDirectory(ctx context.Context, tx *sql.Tx, userID string, id Identity, st *directoryState, created bool) error {
 	now, err := readDirectory(ctx, tx)
 	if err != nil {
 		return err
@@ -323,6 +342,11 @@ func applyDirectory(ctx context.Context, tx *sql.Tx, userID string, id Identity,
 			}
 		}
 		slog.Info("ADに基づいてロールを変更しました", "user", userID, "before", before, "after", after)
+	}
+	if created || st.Sync {
+		if err := applyProfile(ctx, tx, userID, id, st); err != nil {
+			return err
+		}
 	}
 	if !st.Sync {
 		return nil
@@ -416,6 +440,8 @@ func (s *Service) BrowseDirectory(ctx context.Context, a Actor, username, passwo
 type DirectoryTest struct {
 	DisplayName string              `json:"displayName"`
 	Email       string              `json:"email"`
+	Title       string              `json:"title"`
+	Department  []OrgPart           `json:"department"`
 	RoleIDs     []string            `json:"roleIds"`
 	Attributes  map[string][]string `json:"attributes"`
 }
@@ -440,9 +466,14 @@ func (s *Service) TestDirectory(ctx context.Context, a Actor, username, password
 	if err != nil {
 		return nil, signedIn(err)
 	}
+	o, err := s.Org(ctx)
+	if err != nil {
+		return nil, err
+	}
 	p, attrs := set.profile(id), map[string][]string{}
 	for _, name := range set.query().Attrs {
 		attrs[name] = append([]string{}, id.Attrs[strings.ToLower(name)]...)
 	}
-	return &DirectoryTest{p.Name, p.Email, set.roles(id), attrs}, nil
+	return &DirectoryTest{DisplayName: p.Name, Email: p.Email, Title: id.attr(set.Title), Department: set.Department.path(id, o.Levels),
+		RoleIDs: set.roles(id), Attributes: attrs}, nil
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { call, get, type Task } from './api'
-import { Form, Labeled, Modal, Pending, toastError, useLoad, useSession, useUserName } from './ui'
+import { Form, Labeled, Modal, Pending, toastError, useLoad, UserOptions, useSession, useUserName } from './ui'
 
 const statuses: Record<string, string> = { todo: '未着手', in_progress: '進行中', done: '完了' }
 const priorities: Record<string, string> = { high: '高', normal: '中', low: '低' }
@@ -45,7 +45,7 @@ export function TaskList({ tasks, reload }: { tasks: Task[]; reload: () => Promi
 }
 
 export function TaskForm({ task, target, onClose, saved }: { task?: Task; target?: Partial<Task>; onClose: () => void; saved: () => Promise<void> }) {
-  const { me, users } = useSession()
+  const { me } = useSession()
   const [v, setV] = useState<Partial<Task>>(task ?? { title: '', description: '', status: 'todo', priority: 'normal', assigneeId: me.id, dueDate: null, ...target })
   const set = (k: keyof Task) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value })
   return (
@@ -55,7 +55,7 @@ export function TaskForm({ task, target, onClose, saved }: { task?: Task; target
         <Labeled label="タスク名" required><input required autoFocus value={v.title} onChange={set('title')} /></Labeled>
         <Labeled label="説明"><textarea rows={3} value={v.description} onChange={set('description')} /></Labeled>
         <div className="row">
-          <Labeled label="担当者"><select value={v.assigneeId ?? ''} onChange={set('assigneeId')}><option value="">未定</option>{users.filter(u => u.active || u.id === v.assigneeId).map(u => <option key={u.id} value={u.id}>{u.displayName}</option>)}</select></Labeled>
+          <Labeled label="担当者"><select value={v.assigneeId ?? ''} onChange={set('assigneeId')}><option value="">未定</option><UserOptions selected={v.assigneeId} /></select></Labeled>
           <Labeled label="期日"><input type="date" value={v.dueDate ?? ''} onChange={set('dueDate')} /></Labeled>
           <Labeled label="優先度"><select value={v.priority} onChange={set('priority')}>{Object.entries(priorities).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Labeled>
         </div>

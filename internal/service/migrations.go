@@ -127,6 +127,28 @@ CREATE TABLE settings (
   updated_by TEXT NOT NULL REFERENCES users(id),
   updated_at TEXT NOT NULL
 ) STRICT;
+`, `
+-- 部署は1つのツリー。level_id は settings の org_levels にある段階(局・部・課など)のID。
+CREATE TABLE departments (
+  id TEXT PRIMARY KEY,
+  parent_id TEXT REFERENCES departments(id),
+  level_id TEXT NOT NULL,
+  name TEXT NOT NULL
+) STRICT;
+CREATE INDEX departments_parent ON departments(parent_id);
+ALTER TABLE users ADD COLUMN department_id TEXT REFERENCES departments(id);
+ALTER TABLE users ADD COLUMN title TEXT NOT NULL DEFAULT '';
+CREATE INDEX users_department ON users(department_id);
+CREATE TABLE settings_new (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL CHECK (json_valid(value)),
+  updated_by TEXT REFERENCES users(id), -- 初期値は空
+  updated_at TEXT NOT NULL
+) STRICT;
+INSERT INTO settings_new SELECT * FROM settings;
+DROP TABLE settings;
+ALTER TABLE settings_new RENAME TO settings;
+INSERT INTO settings VALUES ('org_levels', '[{"id":"l1","name":"局"},{"id":"l2","name":"部"},{"id":"l3","name":"課"}]', NULL, '');
 `}
 
 var appMigrations = []string{`

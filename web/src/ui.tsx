@@ -1,12 +1,40 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ApiError, type Me, type UserRef } from './api'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ApiError, type Department, type Me, type Org, type UserRef } from './api'
 
-export interface Session { me: Me; users: UserRef[]; refreshUsers: () => void }
+export interface Session { me: Me; users: UserRef[]; org: Org; refreshUsers: () => void }
 export const SessionContext = createContext<Session>(null!)
 export const useSession = () => useContext(SessionContext)
 export const useUserName = () => {
   const { users } = useSession()
   return (id: string | null | undefined) => users.find(u => u.id === id)?.displayName ?? (id ? '不明なユーザー' : '')
+}
+
+/** 部署を、上から順に並べて段の深さと「局 / 部 / 課」の表記を付ける。 */
+export function orgTree(org: Org) {
+  const out: { d: Department; depth: number; path: string }[] = []
+  const at = (d: Department) => org.levels.findIndex(l => l.id === d.levelId)
+  const walk = (parentId: string, depth: number, prefix: string) => org.departments.filter(d => d.parentId === parentId)
+    .sort((a, b) => at(a) - at(b) || a.name.localeCompare(b.name, 'ja', { numeric: true }))
+    .forEach(d => { out.push({ d, depth, path: prefix + d.name }); walk(d.id, depth + 1, prefix + d.name + ' / ') })
+  walk('', 0, '')
+  return out
+}
+
+/** 部署と役職。どちらもなければ空。 */
+export function usePosition() {
+  const { org } = useSession()
+  const paths = useMemo(() => new Map(orgTree(org).map(x => [x.d.id, x.path])), [org])
+  return (u: UserRef) => [paths.get(u.departmentId), u.title].filter(Boolean).join(' ')
+}
+
+/** 利用者を選ぶ欄の選択肢。同姓同名を見分けられるよう、部署と役職を添える。 */
+export function UserOptions({ selected }: { selected: string | null | undefined }) {
+  const { users } = useSession()
+  const position = usePosition()
+  return users.filter(u => u.active || u.id === selected).map(u => {
+    const p = position(u)
+    return <option key={u.id} value={u.id}>{u.displayName}{p && ` — ${p}`}{u.active ? '' : '(無効)'}</option>
+  })
 }
 
 /** 表示中のデータブランチ。同じテーブルへの参照を選ぶとき、ブランチ内の行も候補に出すために使う。 */
