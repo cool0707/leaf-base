@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { call, get, type AppInfo, type LoginMethod, type Permission, type Role, type User } from './api'
-import { Form, Labeled, Modal, Pending, toast, toastError, useLoad, useSession } from './ui'
+import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, useSession } from './ui'
 
 const actionLabels: Record<string, string> = { 'record.read': '閲覧', 'branch.write': '閲覧・ブランチで編集', 'record.write': '閲覧・編集', 'branch.merge': '閲覧・ブランチの承認', 'app.manage': 'アプリの管理', 'system.admin': 'システム管理' }
 
 const loginLabels: Record<LoginMethod, string> = { password: 'パスワード', oidc: '会社アカウント(OIDC)', ad: 'Active Directory' }
 
-export function Admin() {
+export function Admin({ directory }: { directory: boolean }) {
   const { refreshUsers } = useSession()
   const { data, error, reload } = useLoad(async () => {
     const [users, roles, apps, backups] = await Promise.all([get<User[]>('/admin/users'), get<Role[]>('/admin/roles'), get<AppInfo[]>('/apps'), get<{ name: string; bytes: number }[]>('/admin/backups')])
@@ -17,16 +17,19 @@ export function Admin() {
   const [busy, setBusy] = useState(false)
   if (!data) return <Pending error={error} />
   const { users, roles, apps, backups } = data
+  const roleName = (id: string) => roles.find(r => r.id === id)?.name
   const appName = (id: string) => (id === '*' ? '全アプリ' : apps.find(a => a.id === id)?.name ?? '不明なアプリ')
   return (
     <main className="page">
       <div className="row between"><h1>ユーザー</h1><button className="primary" onClick={() => setUser('new')}>ユーザーを追加</button></div>
       <table className="plain"><thead><tr><th>表示名</th><th>メールアドレス</th><th>ロール</th><th>ログイン方法</th><th>状態</th><th /></tr></thead><tbody>
-        {users.map(u => <tr key={u.id}><td>{u.displayName}</td><td>{u.email}</td><td>{u.roleIds.map(id => roles.find(r => r.id === id)?.name).join('、')}</td>
+        {users.map(u => <tr key={u.id}><td>{u.displayName}</td><td>{u.email}</td><td>{[...u.roleIds.map(id => roleName(id)), ...u.autoRoleIds.map(id => roleName(id) + '(自動)')].join('、')}</td>
           <td>{u.logins.map(l => loginLabels[l]).join('、') || 'なし'}</td><td>{u.active ? '有効' : '無効'}</td><td className="row end"><button onClick={() => setUser(u)}>編集</button></td></tr>)}</tbody></table>
       <div className="row between"><h1>ロール</h1><button onClick={() => setRole({ id: '', name: '', permissions: [] })}>ロールを追加</button></div>
       <table className="plain"><tbody>{roles.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.permissions.map(p => <span className="chip" key={p.appId + p.action}>{p.action === 'system.admin' ? '' : appName(p.appId) + ': '}{actionLabels[p.action]}</span>)}</td>
         <td className="row end"><button onClick={() => setRole(r)}>編集</button></td></tr>)}</tbody></table>
+      {directory && <><div className="row between"><h1>Active Directoryとの対応</h1><button onClick={() => go('/admin/directory')}>設定</button></div>
+        <p className="muted">ADのグループや属性に応じて、ロールを自動で付けます。</p></>}
       <div className="row between"><h1>バックアップ</h1><button disabled={busy} onClick={() => {
         setBusy(true); call('POST', '/admin/backups').then(() => { toast('バックアップを作成しました'); return reload() }).catch(toastError).finally(() => setBusy(false))
       }}>{busy ? '作成中…' : '今すぐ作成'}</button></div>
@@ -51,7 +54,8 @@ function UserForm({ user, roles, onClose, saved }: { user?: User; roles: Role[];
         <Labeled label="メールアドレス" required><input type="email" required value={v.email} onChange={e => setV({ ...v, email: e.target.value })} /></Labeled>
         <Labeled label={user ? 'パスワードの再設定' : '初期パスワード'} hint={!user ? '10文字以上' : user.logins.includes('password') ? '変更しない場合は空のままにします' : '社内アカウントだけでログインしています。設定すると、パスワードでもログインできるようになります'}><input type="password" autoComplete="new-password" minLength={10} required={!user} value={v.password} onChange={e => setV({ ...v, password: e.target.value })} /></Labeled>
         <fieldset><legend>ロール</legend>{roles.map(r => <label className="check" key={r.id}><input type="checkbox" checked={v.roleIds.includes(r.id)}
-          onChange={e => setV({ ...v, roleIds: e.target.checked ? [...v.roleIds, r.id] : v.roleIds.filter(x => x !== r.id) })} />{r.name}</label>)}</fieldset>
+          onChange={e => setV({ ...v, roleIds: e.target.checked ? [...v.roleIds, r.id] : v.roleIds.filter(x => x !== r.id) })} />{r.name}</label>)}
+          {!!user?.autoRoleIds.length && <p className="muted">このほかに、ADに基づいて自動で付いています: {user.autoRoleIds.map(id => roles.find(r => r.id === id)?.name).join('、')}</p>}</fieldset>
         {linked.length > 0 && <fieldset><legend>社内アカウントとの連携</legend>{linked.map(l => <div className="row between" key={l}>{loginLabels[l]}<button type="button" onClick={() => unlink(l)}>解除</button></div>)}</fieldset>}
         {user && <label className="check"><input type="checkbox" checked={v.active} onChange={e => setV({ ...v, active: e.target.checked })} />有効(外すとログインできなくなります)</label>}
       </Form>

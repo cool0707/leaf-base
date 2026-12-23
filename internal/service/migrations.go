@@ -110,6 +110,23 @@ CREATE TABLE identities (
   PRIMARY KEY (provider, issuer, subject),
   UNIQUE (user_id, provider)
 ) STRICT;
+`, `
+-- 管理者が付けたロール(manual)と、ADの属性・グループから自動で付いたロール(directory)を分けて持つ。
+CREATE TABLE user_roles_new (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  role_id TEXT NOT NULL REFERENCES roles(id),
+  source TEXT NOT NULL CHECK (source IN ('manual','directory')),
+  PRIMARY KEY (user_id, role_id, source)
+) STRICT;
+INSERT INTO user_roles_new SELECT user_id, role_id, 'manual' FROM user_roles;
+DROP TABLE user_roles;
+ALTER TABLE user_roles_new RENAME TO user_roles;
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL CHECK (json_valid(value)),
+  updated_by TEXT NOT NULL REFERENCES users(id),
+  updated_at TEXT NOT NULL
+) STRICT;
 `}
 
 var appMigrations = []string{`

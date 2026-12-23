@@ -44,7 +44,17 @@ export interface DevBranch {
 export interface RestorePoint { name: string; createdAt: string; kind: 'merge' | 'restore'; branch?: string; bytes: number }
 export interface UserRef { id: string; displayName: string; active: boolean }
 export type LoginMethod = 'password' | 'oidc' | 'ad'
-export interface User extends UserRef { email: string; roleIds: string[]; logins: LoginMethod[] }
+export interface User extends UserRef { email: string; roleIds: string[]; autoRoleIds: string[]; logins: LoginMethod[] }
+export type DirectoryCondition =
+  | { kind: 'group'; sid: string; name: string }
+  | { kind: 'attribute'; attribute: string; op: 'equals' | 'prefix' | 'contains'; value: string }
+export interface DirectoryRule { roleId: string; conditions: DirectoryCondition[] }
+export interface DirectorySettings { displayName: string; email: string; sync: boolean; rules: DirectoryRule[] }
+export interface DirectoryCatalog {
+  groups: { sid: string; name: string; description: string }[]; users: number
+  values: Record<string, { value: string; count: number }[]>; attributes: string[]; truncated: boolean
+}
+export interface DirectoryTest { displayName: string; email: string; roleIds: string[]; attributes: Record<string, string[]> }
 /** 社内の認証基盤でのログイン方法。設定されているものだけがある。 */
 export interface AuthMethods { oidc?: { label: string; url: string }; ad?: { label: string } }
 export interface Permission { appId: string; action: string }

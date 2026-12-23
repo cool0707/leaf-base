@@ -1,11 +1,15 @@
 package extauth
 
 import (
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/go-ldap/ldap/v3"
 
 	"github.com/cool0707/leaf-base/internal/service"
 )
@@ -57,11 +61,13 @@ func TestAccount(t *testing.T) {
 
 // 実際のAD(Samba でもよい)で確かめる。LEAF_TEST_AD_URL などがなければ飛ばす。
 // 利用者 alice(グループ leaf-users に、別のグループを経由して入っている)、bob(入っていない)、carol(次回ログオン時に変更が必要)を用意する。
+// alice の部署は「営業部」で、ほかの人とは重ならないようにする。alice の電話番号を書き換えるので、本番のADでは動かさないこと。
 func TestActiveDirectory(t *testing.T) {
 	url := os.Getenv("LEAF_TEST_AD_URL")
 	if url == "" {
 		t.Skip("LEAF_TEST_AD_URL がない")
 	}
+	var query service.DirectoryQuery
 	cfg := ADConfig{URLs: []string{"ldaps://127.0.0.1:1", url}, Domain: "corp", CAFile: os.Getenv("LEAF_TEST_AD_CA")} // 1台目は停止中
 	auth := func(user, password string, edit ...func(*ADConfig)) (service.Identity, string) {
 		t.Helper()
@@ -73,7 +79,7 @@ func TestActiveDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, err := d.Authenticate(t.Context(), user, password)
+		id, err := d.Authenticate(t.Context(), user, password, query)
 		var e *service.Error
 		switch {
 		case err == nil:
@@ -92,7 +98,7 @@ func TestActiveDirectory(t *testing.T) {
 	if res != "" || a.Email != "alice@example.com" || len(a.Subject) != 32 {
 		t.Fatalf("%+v %s", a, res)
 	}
-	if b, res := auth("ALICE", "Alice-Pass1"); res != "" || b != a {
+	if b, res := auth("ALICE", "Alice-Pass1"); res != "" || b.Subject != a.Subject {
 		t.Fatalf("%+v %s", b, res)
 	}
 	if b, res := auth("bob", "Bob-Pass12"); res != "" || b.Subject == a.Subject {
@@ -116,6 +122,65 @@ func TestActiveDirectory(t *testing.T) {
 		}
 		if _, res := auth(c.user, c.pw, c.edit); res != c.want {
 			t.Errorf("%s: %q, want %q", c.name, res, c.want)
+		}
+	}
+	const alice = "CN=Alice,CN=Users,DC=corp,DC=example"
+	// 属性とグループ。leaf-users には dept を経由して入っている
+	c := cfg
+	d, err := NewAD(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := d.Browse(t.Context(), "alice", "Alice-Pass1", []string{"Department", "title"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(cat.Groups, func(g service.DirectoryGroup) bool { return g.Name == "leaf-users" })
+	if i < 0 || !slices.Contains(cat.Values["department"], service.DirectoryValue{Value: "営業部", Count: 1}) ||
+		!slices.Contains(cat.Attributes, "department") || slices.Contains(cat.Attributes, "physicalDeliveryOfficeName") {
+		t.Fatalf("%+v", cat)
+	}
+	sid := cat.Groups[i].SID
+	query = service.DirectoryQuery{Attrs: []string{"DEPARTMENT", "telephoneNumber"}, Groups: true}
+	a, res = auth("alice", "Alice-Pass1")
+	if res != "" || !slices.Equal(a.Attrs["department"], []string{"営業部"}) || !slices.Contains(a.Groups, sid) {
+		t.Fatalf("%+v %s", a, res)
+	}
+	if b, res := auth("bob", "Bob-Pass12"); res != "" || slices.Contains(b.Groups, sid) {
+		t.Fatalf("%+v %s", b, res)
+	}
+	if b, err := d.Lookup(t.Context(), "bob", "Bob-Pass12", "alice", query); err != nil || b.Subject != a.Subject || !slices.Contains(b.Groups, sid) {
+		t.Fatalf("%+v %v", b, err)
+	}
+	if _, err := d.Lookup(t.Context(), "bob", "Bob-Pass12", "nobody", query); err == nil {
+		t.Fatal("いない人が見つかった")
+	}
+	// 本人が書き換えられる属性は、値があっても使わない
+	if pw := os.Getenv("LEAF_TEST_AD_SELF_WRITE"); pw != "" {
+		l, err := ldap.DialURL(url, ldap.DialWithTLSConfig(d.tls))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		m := ldap.NewModifyRequest("CN=Alice,CN=Users,DC=corp,DC=example", nil)
+		m.Replace("telephoneNumber", []string{"999"})
+		if err := errors.Join(l.Bind(`CORP\alice`, "Alice-Pass1"), l.Modify(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a, _ := auth("alice", "Alice-Pass1"); a.Attrs["telephonenumber"] != nil {
+		t.Fatal(a.Attrs)
+	}
+}
+
+func TestSID(t *testing.T) {
+	b, _ := hex.DecodeString("01020000000000052000000021020000")
+	if s, err := sidString(b); err != nil || s != "S-1-5-32-545" {
+		t.Fatal(s, err)
+	}
+	for _, b := range [][]byte{nil, b[:15], append([]byte{2}, b[1:]...)} {
+		if s, err := sidString(b); err == nil {
+			t.Fatal(s)
 		}
 	}
 }

@@ -33,13 +33,11 @@ var ErrBadCredentials = errors.New("ユーザー名またはパスワードが�
 // 利用者との対応は Issuer と Subject だけで決める。メールアドレスは変わったり、別の人に付け替えられたりするため使わない。
 type Identity struct {
 	Provider, Issuer, Subject string
-	Email, Name               string // 初回の登録にだけ使う
-}
+	Email, Name               string // 初回の登録と、設定された場合の更新にだけ使う
 
-// Directory はIDとパスワードを確認する社内の認証基盤(Active Directory)。
-type Directory interface {
-	Account(input string) (string, error) // 入力を、1人に1つの名前にそろえる
-	Authenticate(ctx context.Context, account, password string) (Identity, error)
+	// AD だけ。問い合わせた属性(名前は小文字)と、入れ子を含めて所属するグループのSID
+	Attrs  map[string][]string
+	Groups []string
 }
 
 // DirectoryOptions の上限は、ADのアカウントロックより先に受付を止めるためのもの。
@@ -115,51 +113,33 @@ func foldAccount(s string) string {
 	}, norm.NFKD.String(s))
 }
 
-func (s *Service) checkDirectory(ctx context.Context, username, password string) (id Identity, err error) {
-	d := s.opts.Directory
-	if d == nil {
-		return id, notFound("ログイン方法")
+func (s *Service) checkDirectory(ctx context.Context, username, password string) (id Identity, st *directoryState, err error) {
+	if st, err = s.directoryState(ctx); err != nil {
+		return
 	}
-	account, err := d.Account(username)
-	if err != nil {
-		return id, err
-	}
-	key := foldAccount(account)
-	if wait := s.directoryFails.begin(key, d.MaxFailures, d.FailureWindow, time.Now()); wait > 0 {
-		return id, fail(CodeRateLimited, "ログインの失敗が続いたため、しばらく受け付けません。%d分後に再度お試しください", int(wait/time.Minute)+1)
-	}
-	id, err = d.Authenticate(ctx, account, password)
-	switch {
-	case err == nil:
-		s.directoryFails.succeed(key)
-	case errors.Is(err, ErrBadCredentials):
-		return id, fail(CodeUnauthorized, "%s", ErrBadCredentials)
-	default:
-		s.directoryFails.undo(key)
-	}
-	return id, err
+	err = s.askDirectory(username, password, func(d Directory, account string) error {
+		id, err = d.Authenticate(ctx, account, password, st.query())
+		return err
+	})
+	return
 }
 
 // LoginDirectory は社内のIDとパスワードでログインし、セッショントークンを返す。
 func (s *Service) LoginDirectory(ctx context.Context, username, password string) (string, error) {
-	id, err := s.checkDirectory(ctx, username, password)
+	id, st, err := s.checkDirectory(ctx, username, password)
 	if err != nil {
 		return "", err
 	}
-	return s.LoginExternal(ctx, id)
+	return s.loginExternal(ctx, id, st)
 }
 
 // LinkDirectory はログイン中の利用者に、社内のアカウントを連携する。
 func (s *Service) LinkDirectory(ctx context.Context, a Actor, username, password string) (string, error) {
-	id, err := s.checkDirectory(ctx, username, password)
-	var e *Error
-	if errors.As(err, &e) && e.Code == CodeUnauthorized { // ログインが切れたのではなく、入力の誤り
-		return "", invalid("%s", e.Message)
-	}
+	id, st, err := s.checkDirectory(ctx, username, password)
 	if err != nil {
-		return "", err
+		return "", signedIn(err)
 	}
-	return s.LinkExternal(ctx, a, id)
+	return s.linkExternal(ctx, a, id, st)
 }
 
 func identityUser(ctx context.Context, tx *sql.Tx, id Identity) (userID string, active bool, err error) {
@@ -178,7 +158,11 @@ func addIdentity(ctx context.Context, tx *sql.Tx, userID string, id Identity) er
 }
 
 // LoginExternal は確認済みの本人としてログインする。初めての人は利用者として登録する。
-func (s *Service) LoginExternal(ctx context.Context, id Identity) (token string, err error) {
+func (s *Service) LoginExternal(ctx context.Context, id Identity) (string, error) {
+	return s.loginExternal(ctx, id, nil)
+}
+
+func (s *Service) loginExternal(ctx context.Context, id Identity, st *directoryState) (token string, err error) {
 	if id.Issuer == "" || id.Subject == "" {
 		return "", errors.New("本人を特定する情報がありません")
 	}
@@ -188,11 +172,20 @@ func (s *Service) LoginExternal(ctx context.Context, id Identity) (token string,
 			return err
 		}
 		if userID == "" {
-			if userID, err = s.registerExternal(ctx, tx, id); err != nil {
+			as := id
+			if st != nil {
+				as = st.profile(id)
+			}
+			if userID, err = s.registerExternal(ctx, tx, as); err != nil {
 				return err
 			}
 		} else if !active {
 			return fail(CodeForbidden, "このアカウントは無効です。管理者に連絡してください")
+		}
+		if st != nil {
+			if err := applyDirectory(ctx, tx, userID, id, st); err != nil {
+				return err
+			}
 		}
 		token, err = newSession(ctx, tx, userID, ExternalSessionTTL)
 		return err
@@ -246,7 +239,11 @@ func (s *Service) newUserRoles(ctx context.Context, tx *sql.Tx) (ids []string, e
 
 // LinkExternal はログイン中の利用者に、確認済みの社内アカウントを連携し、新しいセッションを返す。
 // 退職などで社内アカウントが止まれば使えなくなるよう、管理者以外はパスワードでのログインをやめる。
-func (s *Service) LinkExternal(ctx context.Context, a Actor, id Identity) (token string, err error) {
+func (s *Service) LinkExternal(ctx context.Context, a Actor, id Identity) (string, error) {
+	return s.linkExternal(ctx, a, id, nil)
+}
+
+func (s *Service) linkExternal(ctx context.Context, a Actor, id Identity, st *directoryState) (token string, err error) {
 	if id.Issuer == "" || id.Subject == "" {
 		return "", errors.New("本人を特定する情報がありません")
 	}
@@ -274,6 +271,11 @@ func (s *Service) LinkExternal(ctx context.Context, a Actor, id Identity) (token
 		} else if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ?", a.ID); err != nil {
 			return err
 		}
+		if st != nil {
+			if err := applyDirectory(ctx, tx, a.ID, id, st); err != nil {
+				return err
+			}
+		}
 		token, err = newSession(ctx, tx, a.ID, ExternalSessionTTL)
 		return err
 	})
@@ -290,6 +292,11 @@ func (s *Service) Unlink(ctx context.Context, a Actor, userID, provider string) 
 		if err := affected(res, err, "連携"); err != nil {
 			return err
 		}
+		if provider == ProviderAD { // もう更新されないので、自動で付いたロールも外す
+			if _, err := tx.ExecContext(ctx, "DELETE FROM user_roles WHERE user_id = ? AND source = 'directory'", userID); err != nil {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ?", userID)
 		return err
 	})
@@ -299,7 +306,7 @@ func (s *Service) Unlink(ctx context.Context, a Actor, userID, provider string) 
 const loginsSQL = `(SELECT coalesce(group_concat(m), '') FROM (SELECT 'password' m WHERE u.password_hash <> ''
 	UNION ALL SELECT provider FROM identities WHERE user_id = u.id))`
 
-func splitLogins(s string) []string {
+func splitList(s string) []string {
 	out := strings.FieldsFunc(s, func(r rune) bool { return r == ',' })
 	slices.Sort(out)
 	return out
@@ -310,7 +317,7 @@ func (s *Service) Logins(ctx context.Context, a Actor) (out []string, err error)
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		var v string
 		err := tx.QueryRowContext(ctx, "SELECT "+loginsSQL+" FROM users u WHERE id = ?", a.ID).Scan(&v)
-		out = splitLogins(v)
+		out = splitList(v)
 		return err
 	})
 	return

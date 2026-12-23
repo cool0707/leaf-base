@@ -9,20 +9,32 @@ import (
 )
 
 type stubDirectory struct {
-	asked int
-	err   error // 正しいパスワードのときに返す
+	asked  int
+	err    error // 正しいパスワードのときに返す
+	attrs  map[string][]string
+	groups []string
 }
 
 func (d *stubDirectory) Account(s string) (string, error) {
 	return strings.TrimPrefix(strings.TrimSpace(s), `CORP\`), nil
 }
 
-func (d *stubDirectory) Authenticate(_ context.Context, account, password string) (Identity, error) {
+func (d *stubDirectory) Authenticate(_ context.Context, account, password string, _ DirectoryQuery) (Identity, error) {
 	d.asked++
 	if password != pw {
 		return Identity{}, ErrBadCredentials
 	}
-	return ad(foldAccount(account)), d.err
+	id := ad(foldAccount(account))
+	id.Attrs, id.Groups = d.attrs, d.groups
+	return id, d.err
+}
+
+func (d *stubDirectory) Lookup(ctx context.Context, _, password, target string, q DirectoryQuery) (Identity, error) {
+	return d.Authenticate(ctx, target, password, q)
+}
+
+func (d *stubDirectory) Browse(context.Context, string, string, []string) (*DirectoryCatalog, error) {
+	return &DirectoryCatalog{}, d.err
 }
 
 func ad(name string) Identity {
@@ -193,4 +205,157 @@ func TestLockGuardNeverLocksAD(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDirectoryRoles(t *testing.T) {
+	e := setup(t)
+	d := &stubDirectory{attrs: map[string][]string{"department": {"営業部 第一課"}, "title": {"課長"}, "extensionattribute1": {"花子"}}, groups: []string{"S-1-5-21-1-2-3-100"}}
+	e.opts.Directory = &DirectoryOptions{d, 3, 30 * time.Minute}
+	role := func(name, action string) string {
+		id, err := e.SaveRole(e.ctx, e.admin, Role{Name: name, Permissions: []Permission{{"*", action}}})
+		e.ok(err)
+		return id
+	}
+	sales, chief := role("営業", ActionRecordRead), role("課長", ActionBranchMerge)
+	attr := func(name, op, v string) DirectoryCondition {
+		return DirectoryCondition{Kind: "attribute", Attribute: name, Op: op, Value: v}
+	}
+	group := DirectoryCondition{Kind: "group", SID: "S-1-5-21-1-2-3-100", Name: "leaf"}
+	save := func(s DirectorySettings) { e.Helper(); e.ok(e.SaveDirectorySettings(e.ctx, e.admin, s)) }
+	rule := func(role string, c ...DirectoryCondition) DirectoryRule { return DirectoryRule{role, c} }
+	user := func(name string) User {
+		e.Helper()
+		_, err := e.LoginDirectory(e.ctx, name, pw)
+		e.ok(err)
+		us, err := e.ListUsers(e.ctx, e.admin)
+		e.ok(err)
+		return us[slices.IndexFunc(us, func(u User) bool { return strings.HasPrefix(u.Email, name) })]
+	}
+	auto := func(want ...string) {
+		e.Helper()
+		slices.Sort(want)
+		if got := user("alice").AutoRoles; !slices.Equal(got, want) {
+			e.Fatalf("%v, want %v", got, want)
+		}
+	}
+
+	auto()
+	save(DirectorySettings{DisplayName: "extensionAttribute1", Rules: []DirectoryRule{
+		rule(sales, attr("Department", "prefix", "営業部")), rule(sales, group),
+		rule(chief, group, attr("title", "equals", "課長"), attr("department", "contains", "第一課")),
+	}})
+	auto(sales, chief)
+	if u := user("bob"); u.DisplayName != "花子" { // 選んだ属性が表示名になる
+		t.Fatalf("%+v", u)
+	}
+
+	// 手で付けたロールは残り、画面で編集しても自動のロールは変わらない
+	u := user("alice")
+	e.ok(e.UpdateUser(e.ctx, e.admin, u.ID, UserInput{Email: u.Email, DisplayName: u.DisplayName, Active: true, RoleIDs: []string{"member", sales}}))
+	d.attrs["title"] = []string{"係長"}
+	auto(sales)
+	d.attrs, d.groups = nil, nil
+	auto()
+	if got := user("alice").RoleIDs; len(got) != 2 {
+		t.Fatal(got)
+	}
+
+	// 値がない人、似ているだけの値には付けない
+	for _, v := range []string{"", "営業部", "営業部 第二課", "東日本営業部 第一課"} {
+		d.attrs = map[string][]string{"department": {v}}
+		save(DirectorySettings{Rules: []DirectoryRule{rule(chief, attr("department", "equals", "営業部 第一課"))}})
+		auto()
+	}
+	d.attrs["department"] = []string{"営業部 第一課"} // 全角と半角の違いは無視する
+	auto(chief)
+
+	// 割り当てを消すと、次のログインを待たずに外れる
+	save(DirectorySettings{})
+	if len(e.users()[u.ID].AutoRoles) != 0 {
+		t.Fatal("自動のロールが残った")
+	}
+
+	// 自動で付いた管理者だけになる変更は拒否する。連携を解除すると自動のロールも外れる
+	save(DirectorySettings{Rules: []DirectoryRule{rule("admin", attr("department", "prefix", "営業部"))}})
+	tok, err := e.LoginDirectory(e.ctx, "alice", pw)
+	e.ok(err)
+	boss, err := e.Authenticate(e.ctx, tok)
+	e.ok(err)
+	if !boss.IsAdmin() {
+		t.Fatal("管理者にならない")
+	}
+	e.code(e.UpdateUser(e.ctx, e.admin, e.admin.ID, UserInput{Email: e.admin.Email, DisplayName: "x", Active: true}), CodeConflict)
+	e.ok(e.Unlink(e.ctx, e.admin, u.ID, ProviderAD))
+	if len(e.users()[u.ID].AutoRoles) != 0 {
+		t.Fatal("連携を解除しても管理者のまま")
+	}
+
+	for name, s := range map[string]DirectorySettings{
+		"条件なし":     {Rules: []DirectoryRule{rule(sales)}},
+		"ないロール":    {Rules: []DirectoryRule{rule("x", group)}},
+		"本人が変えられる": {Rules: []DirectoryRule{rule(sales, attr("PhysicalDeliveryOfficeName", "equals", "本社"))}},
+		"値なし":      {Rules: []DirectoryRule{rule(sales, attr("department", "prefix", " "))}},
+		"属性名":      {Rules: []DirectoryRule{rule(sales, attr("a)(b", "equals", "x"))}},
+		"SID":      {Rules: []DirectoryRule{rule(sales, DirectoryCondition{Kind: "group", SID: "x", Name: "x"})}},
+		"表示名":      {DisplayName: "mobile"},
+	} {
+		if err := e.SaveDirectorySettings(e.ctx, e.admin, s); err == nil {
+			t.Errorf("%s: 保存できてしまう", name)
+		} else {
+			e.code(err, CodeInvalid)
+		}
+	}
+	e.code(e.SaveDirectorySettings(e.ctx, e.user("m@example.com", "member"), DirectorySettings{}), CodeForbidden)
+}
+
+func (e *env) users() map[string]User {
+	e.Helper()
+	us, err := e.ListUsers(e.ctx, e.admin)
+	e.ok(err)
+	m := map[string]User{}
+	for _, u := range us {
+		m[u.ID] = u
+	}
+	return m
+}
+
+func TestDirectorySync(t *testing.T) {
+	e := setup(t)
+	d := &stubDirectory{}
+	e.opts.Directory = &DirectoryOptions{d, 3, 30 * time.Minute}
+	login := func() User {
+		e.Helper()
+		tok, err := e.LoginDirectory(e.ctx, "alice", pw)
+		e.ok(err)
+		a, err := e.Authenticate(e.ctx, tok)
+		e.ok(err)
+		return e.users()[a.ID]
+	}
+	u := login()
+	d.attrs = map[string][]string{"displayname": {"改姓 花子"}, "mail": {"new@example.com"}}
+	if login().DisplayName != u.DisplayName {
+		t.Fatal("設定していないのに更新された")
+	}
+	e.ok(e.SaveDirectorySettings(e.ctx, e.admin, DirectorySettings{Sync: true}))
+	if u = login(); u.DisplayName != "改姓 花子" || u.Email != "new@example.com" {
+		t.Fatalf("%+v", u)
+	}
+	// 他の人のメールアドレスは奪わない。それでもログインはできる
+	d.attrs["mail"] = []string{e.admin.Email}
+	if u = login(); u.Email != "new@example.com" {
+		t.Fatalf("%+v", u)
+	}
+
+	// 調べるだけでは、何も変えない
+	d.attrs["mail"] = []string{"test@example.com"}
+	r, err := e.TestDirectory(e.ctx, e.admin, "boss", pw, "alice", DirectorySettings{Sync: true, Rules: []DirectoryRule{{"admin",
+		[]DirectoryCondition{{Kind: "attribute", Attribute: "displayName", Op: "prefix", Value: "改姓"}}}}})
+	e.ok(err)
+	if r.Email != "test@example.com" || !slices.Equal(r.RoleIDs, []string{"admin"}) || e.users()[u.ID].Email != u.Email {
+		t.Fatalf("%+v", r)
+	}
+	_, err = e.TestDirectory(e.ctx, e.admin, "boss", "x", "alice", DirectorySettings{})
+	e.code(err, CodeInvalid)
+	_, err = e.BrowseDirectory(e.ctx, Actor{}, "boss", pw)
+	e.code(err, CodeForbidden)
 }

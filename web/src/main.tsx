@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
 import { call, can, get, setUnauthorizedHandler, type AppInfo, type AuthMethods, type Me, type Notice, type UserRef } from './api'
 import { AppPage } from './AppPage'
+import { Directory } from './Directory'
 import { Login, LoginMethods } from './Login'
 import { Tasks } from './Tasks'
 import './styles.css'
@@ -76,7 +77,7 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
           <button onClick={() => setChanging(true)}>パスワード変更</button>
           <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></Menu>
       </header>
-      {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'admin' ? <Admin /> : <Home />}
+      {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'admin' ? (a === 'directory' && auth.ad ? <Directory /> : <Admin directory={!!auth.ad} />) : <Home />}
       {changing && <PasswordModal onClose={() => setChanging(false)} />}
       {linking && <LoginMethods auth={auth} onClose={() => setLinking(false)} />}
     </div>

@@ -21,7 +21,8 @@ type User struct {
 	UserRef
 	Email     string   `json:"email"`
 	RoleIDs   []string `json:"roleIds"`
-	Logins    []string `json:"logins"` // password / oidc / ad
+	AutoRoles []string `json:"autoRoleIds"` // ADから自動で付いたロール
+	Logins    []string `json:"logins"`      // password / oidc / ad
 	CreatedAt string   `json:"createdAt"`
 }
 
@@ -63,13 +64,14 @@ func (s *Service) ListUsers(ctx context.Context, a Actor) (out []User, err error
 	}
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(r *sql.Rows) (u User, err error) {
-			var roles, logins string
-			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.Email, &u.CreatedAt, &roles, &logins)
-			u.Logins = splitLogins(logins)
-			u.RoleIDs = strings.FieldsFunc(roles, func(c rune) bool { return c == ',' })
+			var roles, auto, logins string
+			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.Email, &u.CreatedAt, &roles, &auto, &logins)
+			u.Logins = splitList(logins)
+			u.RoleIDs, u.AutoRoles = splitList(roles), splitList(auto)
 			return
 		}, `SELECT id, display_name, status = 'active', email, created_at,
-			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id), ''), `+loginsSQL+` FROM users u ORDER BY display_name, id`)
+			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id AND source = 'manual'), ''),
+			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id AND source = 'directory'), ''), `+loginsSQL+` FROM users u ORDER BY display_name, id`)
 		return err
 	})
 	return
@@ -92,11 +94,11 @@ func insertUser(ctx context.Context, tx *sql.Tx, id string, in UserInput, hash s
 }
 
 func setRoles(ctx context.Context, tx *sql.Tx, userID string, roleIDs []string) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM user_roles WHERE user_id = ?", userID); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM user_roles WHERE user_id = ? AND source = 'manual'", userID); err != nil {
 		return err
 	}
 	for _, r := range roleIDs {
-		res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO user_roles SELECT ?, id FROM roles WHERE id = ?", userID, r)
+		res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO user_roles SELECT ?, id, 'manual' FROM roles WHERE id = ?", userID, r)
 		if err := affected(res, err, "ロール"); err != nil {
 			return err
 		}
@@ -105,12 +107,13 @@ func setRoles(ctx context.Context, tx *sql.Tx, userID string, roleIDs []string) 
 }
 
 // ensureAdmin は管理者が1人もいなくなる変更を拒否する。
+// ADから自動で付いた管理者は、ADの変更でいなくなり得るので数えない。
 func ensureAdmin(ctx context.Context, tx *sql.Tx) error {
 	var n int
 	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users u JOIN user_roles r ON r.user_id = u.id
-		JOIN permissions p ON p.role_id = r.role_id WHERE u.status = 'active' AND p.action = ?`, ActionSystemAdmin).Scan(&n)
+		JOIN permissions p ON p.role_id = r.role_id WHERE u.status = 'active' AND r.source = 'manual' AND p.action = ?`, ActionSystemAdmin).Scan(&n)
 	if err == nil && n == 0 {
-		return fail(CodeConflict, "有効な管理者が1人以上必要です")
+		return fail(CodeConflict, "有効な管理者が1人以上必要です(ADから自動で付いた管理者は数えません)")
 	}
 	return err
 }

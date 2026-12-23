@@ -111,6 +111,32 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth) http.
 	}
 	on("POST /api/admin/roles", saveRole)
 	on("PUT /api/admin/roles/{id}", saveRole)
+	const directory = "/api/admin/directory"
+	on("GET "+directory, func(r *http.Request, a service.Actor) (any, error) { return svc.DirectorySettings(r.Context(), a) })
+	on("PUT "+directory, func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[service.DirectorySettings](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.SaveDirectorySettings(r.Context(), a, in)
+	})
+	on("POST "+directory+"/browse", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct{ Username, Password string }](r)
+		if err != nil {
+			return nil, err
+		}
+		return svc.BrowseDirectory(r.Context(), a, in.Username, in.Password)
+	})
+	on("POST "+directory+"/test", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct {
+			Username, Password, Target string
+			Settings                   service.DirectorySettings
+		}](r)
+		if err != nil {
+			return nil, err
+		}
+		return svc.TestDirectory(r.Context(), a, in.Username, in.Password, in.Target, in.Settings)
+	})
 	on("GET /api/admin/backups", func(_ *http.Request, a service.Actor) (any, error) { return svc.ListBackups(a) })
 	on("POST /api/admin/backups", func(r *http.Request, a service.Actor) (any, error) {
 		return created(svc.CreateBackup(r.Context(), a))
