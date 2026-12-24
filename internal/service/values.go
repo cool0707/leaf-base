@@ -20,6 +20,7 @@ import (
 //   date      "YYYY-MM-DD"          TEXT
 //   datetime  RFC 3339              TEXT (UTC)
 //   multiselect ["choiceId", ...]   TEXT (JSON)
+//   formula   結果の型と同じ        なし (読むときに計算する)
 
 const maxSafeInteger = 1<<53 - 1 // JavaScript が正確に扱える上限
 
@@ -27,6 +28,7 @@ func errValue(s string) error { return errors.New(s) }
 
 // encode は JSON の値(json.Decoder.UseNumber で読んだもの)を検証し、DBの値にする。空は nil。
 func (f Field) encode(v any) (any, error) {
+	f = f.value()
 	if f.Type == TypeBoolean {
 		switch v {
 		case nil, false:
@@ -62,6 +64,9 @@ func (f Field) encode(v any) (any, error) {
 		return string(b), err
 	}
 	var s string
+	if n, ok := v.(int64); ok { // decode した値を読み直すとき
+		v = json.Number(strconv.FormatInt(n, 10))
+	}
 	switch x := v.(type) {
 	case string:
 		s = x
@@ -117,6 +122,7 @@ func (f Field) encode(v any) (any, error) {
 
 // decode は DB の値を JSON で返す値にする。
 func (f Field) decode(v any) any {
+	f = f.value()
 	switch f.Type {
 	case TypeBoolean:
 		n, _ := v.(int64) // 後から追加した列の NULL は false とみなす

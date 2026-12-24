@@ -402,7 +402,8 @@ func TestSchemaChangesRespectOpenBranches(t *testing.T) {
 	e.code(e.DeleteField(e.ctx, e.admin, e.app, e.orders, e.qty), CodeConflict)
 	e.code(e.DeleteObject(e.ctx, e.admin, e.app, e.orders), CodeConflict)
 	drop := Field{Label: "状態", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{{e.choices["未着手"], "未着手"}}}}
-	e.code(e.UpdateField(e.ctx, e.admin, e.app, e.orders, e.status, drop), CodeConflict)
+	_, err := e.UpdateField(e.ctx, e.admin, e.app, e.orders, e.status, drop)
+	e.code(err, CodeConflict)
 	e.ok(e.DeleteField(e.ctx, e.admin, e.app, e.orders, e.due)) // 使っていない項目は消せる
 	// ブランチの作成後に増えた項目も扱える
 	req := e.field(e.orders, Field{Label: "新", Type: TypeText, Required: true})

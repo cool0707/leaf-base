@@ -1,9 +1,17 @@
 export type FieldType =
   | 'text' | 'longtext' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime'
-  | 'select' | 'multiselect' | 'user' | 'relation'
+  | 'select' | 'multiselect' | 'user' | 'relation' | 'formula'
 
 export interface Choice { id: string; label: string }
-export interface FieldOptions { choices?: Choice[]; scale?: number; targetObjectId?: string; notify?: boolean }
+/** 入力規則。min と max は項目と同じ形式の値、pattern は正規表現、formula は成り立つべき条件。 */
+export interface Rule { min?: Value; max?: Value; minLength?: number; maxLength?: number; pattern?: string; formula?: string; message?: string }
+export interface FieldOptions {
+  choices?: Choice[]; scale?: number; targetObjectId?: string; notify?: boolean
+  format?: string // Excel の書式記号
+  default?: Value // @today, @now, @me は入力するときに決まる
+  rule?: Rule
+  formula?: string; result?: FieldType // 数式の項目
+}
 export interface Field { id: string; label: string; type: FieldType; required: boolean; unique: boolean; options: FieldOptions }
 /** text は、型を変える前の値(履歴でだけ現れる)。 */
 export type Value = string | number | boolean | string[] | { text: string } | null | undefined

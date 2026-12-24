@@ -24,6 +24,7 @@ const (
 	TypeMultiSelect FieldType = "multiselect"
 	TypeUser        FieldType = "user"
 	TypeRelation    FieldType = "relation"
+	TypeFormula     FieldType = "formula" // 他の項目から計算する。DBに列はない
 )
 
 func (t FieldType) sqlType() string {
@@ -32,6 +33,8 @@ func (t FieldType) sqlType() string {
 		return "INTEGER"
 	case TypeText, TypeLongText, TypeDate, TypeDateTime, TypeSelect, TypeMultiSelect, TypeUser, TypeRelation:
 		return "TEXT"
+	case TypeFormula: // 列を作らないので使わない
+		return "NULL"
 	}
 	return ""
 }
@@ -50,6 +53,12 @@ type FieldOptions struct {
 	Scale          int      `json:"scale,omitempty"`          // decimal の小数桁数
 	TargetObjectID string   `json:"targetObjectId,omitempty"` // relation
 	Notify         bool     `json:"notify,omitempty"`         // user: 設定された人へ通知する
+
+	Format  string    `json:"format,omitempty"`  // 表示形式。Excel の書式記号。空なら標準
+	Default any       `json:"default,omitempty"` // 初期値
+	Rule    *Rule     `json:"rule,omitempty"`    // 入力規則
+	Formula string    `json:"formula,omitempty"` // formula の式。項目は {ID} で表す。scale は結果の小数桁数
+	Result  FieldType `json:"result,omitempty"`  // formula の結果の型。式から決まる
 }
 
 type Field struct {
@@ -153,7 +162,7 @@ func loadSchema(ctx context.Context, tx *sql.Tx) (*Schema, error) {
 	fields, err := collect(ctx, tx, func(r *sql.Rows) (f Field, err error) {
 		var opts string
 		if err = r.Scan(&f.ID, &f.objectID, &f.physical, &f.Label, &f.Type, &f.Required, &f.Unique, &opts); err == nil {
-			err = json.Unmarshal([]byte(opts), &f.Options)
+			err = unmarshal(opts, &f.Options)
 		}
 		return
 	}, "SELECT id, object_id, physical_name, label, type, required, is_unique, options FROM _meta_fields ORDER BY position, id")
@@ -310,7 +319,8 @@ func (s *Service) DeleteObject(ctx context.Context, a Actor, appID, objectID str
 	})
 }
 
-func (sc *Schema) normalizeField(f *Field) error {
+// normalizeField は項目の設定を検証してそろえる。o は項目を置くテーブル。
+func (sc *Schema) normalizeField(o *Object, f *Field) error {
 	f.Label = strings.TrimSpace(f.Label)
 	if f.Label == "" {
 		return invalid("フィールド名を入力してください")
@@ -320,6 +330,9 @@ func (sc *Schema) normalizeField(f *Field) error {
 	}
 	if f.Unique && !f.Type.canBeUnique() {
 		return invalid("この型のフィールドは重複禁止にできません")
+	}
+	if f.Type == TypeFormula {
+		f.Required = false
 	}
 	in := f.Options
 	f.Options = FieldOptions{} // 型に関係のない設定は保存しない
@@ -354,8 +367,22 @@ func (sc *Schema) normalizeField(f *Field) error {
 			return invalid("参照先のテーブルを指定してください")
 		}
 		f.Options.TargetObjectID = in.TargetObjectID
+	case TypeFormula:
+		if in.Scale < 0 || in.Scale > 8 {
+			return invalid("小数桁数は0〜8で指定してください")
+		}
+		f.Options.Scale = in.Scale
+		var err error
+		if f.Options.Formula, err = normalizeFormula(o.with(*f), in.Formula); err != nil {
+			return invalid("式: %s", err)
+		}
+		p, err := o.with(*f).compile(*f)
+		if err != nil {
+			return invalid("式: %s", err)
+		}
+		f.Options.Result = p.resultType(in.Scale)
 	}
-	return nil
+	return f.normalizeSettings(o.with(*f), in)
 }
 
 const maxFields = 500
@@ -370,7 +397,7 @@ func (s *Service) CreateField(ctx context.Context, a Actor, appID, objectID stri
 		if err != nil {
 			return err
 		}
-		if err := sc.normalizeField(&f); err != nil {
+		if err := sc.normalizeField(o, &f); err != nil {
 			return err
 		}
 		if len(o.Fields) >= maxFields {
@@ -388,6 +415,9 @@ func (s *Service) CreateField(ctx context.Context, a Actor, appID, objectID stri
 }
 
 func addColumn(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, f Field) error {
+	if f.Type == TypeFormula {
+		return nil
+	}
 	ddl := "ALTER TABLE " + o.table() + " ADD COLUMN " + f.col() + " " + f.Type.sqlType()
 	if f.Type == TypeRelation {
 		target, err := sc.object(f.Options.TargetObjectID)
@@ -403,6 +433,9 @@ func addColumn(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, f Field) 
 }
 
 func dropColumn(ctx context.Context, tx *sql.Tx, o *Object, f Field) error {
+	if f.Type == TypeFormula {
+		return nil
+	}
 	was := f.Unique
 	f.Unique = false
 	if err := setUnique(ctx, tx, o, f, was); err != nil {
@@ -432,9 +465,9 @@ func setUnique(ctx context.Context, tx *sql.Tx, o *Object, f Field, was bool) er
 	return err
 }
 
-// UpdateField はフィールドの設定を変更する。値の変換を伴う型の変更は、開発ブランチでだけ行える。
-func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fieldID string, in Field) error {
-	return s.alter(ctx, a, appID, func(tx *sql.Tx, sc *Schema) error {
+// UpdateField はフィールドの設定を変更し、既存のデータについての注意を返す。値の変換を伴う型の変更は、開発ブランチでだけ行える。
+func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fieldID string, in Field) (warnings []string, err error) {
+	err = s.alter(ctx, a, appID, func(tx *sql.Tx, sc *Schema) error {
 		o, err := sc.object(objectID)
 		if err != nil {
 			return err
@@ -444,7 +477,7 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fie
 			return notFound("フィールド")
 		}
 		in.ID, in.physical = old.ID, old.physical
-		if err := sc.normalizeField(&in); err != nil {
+		if err := sc.normalizeField(o, &in); err != nil {
 			return err
 		}
 		if !sameType(in, old) && !strings.Contains(appID, "@") {
@@ -465,12 +498,15 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fie
 			in.Label, in.Type, in.Required, in.Unique, string(opts), in.ID); err != nil {
 			return err
 		}
-		if in.Type == old.Type {
-			return nil
+		warnings = append(notes.Warnings, o.renamedChoices(old, in)...)
+		o = o.with(in)
+		changed, err := o.refreshFormulas(ctx, tx)
+		if err != nil || in.value().Type == old.value().Type && !changed {
+			return err
 		}
-		o.Fields[slices.IndexFunc(o.Fields, func(f Field) bool { return f.ID == in.ID })] = in
 		return cleanObject(ctx, tx, o)
 	})
+	return
 }
 
 func (s *Service) DeleteField(ctx context.Context, a Actor, appID, objectID, fieldID string) error {
@@ -487,6 +523,9 @@ func (s *Service) DeleteField(ctx context.Context, a Actor, appID, objectID, fie
 			return err
 		} else if name != "" {
 			return fail(CodeConflict, "データブランチ「%s」で変更中のため、項目「%s」を削除できません", name, f.Label)
+		}
+		if name := o.formulaUsing(f.ID); name != "" {
+			return fail(CodeConflict, "「%s」の式か入力規則で使われているため、項目「%s」を削除できません", name, f.Label)
 		}
 		if err := dropColumn(ctx, tx, o, f); err != nil {
 			return err

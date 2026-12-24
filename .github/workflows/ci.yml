@@ -51,6 +51,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: 型チェックとビルド
         run: make release
+      - name: 画面のテスト
+        run: npm test --prefix web
       - name: 配布物をまとめる
         run: |
           mkdir -p out/windows out/linux/leaf-base

@@ -55,7 +55,8 @@ func (e *env) change(obj, id string, fn func(*Field)) error {
 		e.Fatal("項目がない")
 	}
 	fn(&f)
-	return e.UpdateField(e.ctx, e.admin, e.app, obj, id, f)
+	_, err := e.UpdateField(e.ctx, e.admin, e.app, obj, id, f)
+	return err
 }
 
 // summary は「種類 対象 操作 属性:前>本番>ブランチ」を並べる。

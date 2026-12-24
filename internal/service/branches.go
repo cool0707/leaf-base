@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -47,7 +48,7 @@ func (s source) stateCols() string {
 // sources はテーブルごとの読み取り元を決める。ブランチが対象としないテーブルは本番を読む。
 type sources func(*Object) source
 
-func mainSource(o *Object) source { return source{sql: o.table()} }
+func mainSource(o *Object) source { return source{sql: o.table()}.withFormulas(o) }
 
 var mainSources sources = mainSource
 
@@ -55,6 +56,9 @@ var mainSources sources = mainSource
 func overlay(o *Object, branchID string, withDeleted bool) source {
 	merged, created := "", ""
 	for _, f := range o.Fields {
+		if f.Type == TypeFormula {
+			continue
+		}
 		path := `'$."` + f.ID + `".new'`
 		// 値が NULL への変更と「変更なし」は、キーの有無で見分ける
 		merged += ", CASE WHEN json_type(c.changes," + path + ") IS NULL THEN t." + f.col() +
@@ -65,12 +69,13 @@ func overlay(o *Object, branchID string, withDeleted bool) source {
 	if !withDeleted {
 		where = " WHERE c.action_type IS NOT 'DELETE'"
 	}
-	return source{overlay: true, args: []any{branchID, branchID}, sql: `(SELECT c.action_type AS _action, c.changes AS _changes,
+	src := source{overlay: true, args: []any{branchID, branchID}, sql: `(SELECT c.action_type AS _action, c.changes AS _changes,
 		t._id AS _id, coalesce(c.version,0) AS _version, t._created_at AS _created_at, t._created_by AS _created_by,
 		coalesce(c.updated_at,t._updated_at) AS _updated_at, coalesce(c.updated_by,t._updated_by) AS _updated_by` + merged + `
 		FROM ` + o.table() + ` t LEFT JOIN data_changesets c ON c.branch_id = ? AND c.record_id = t._id` + where + `
 		UNION ALL SELECT c.action_type, c.changes, c.record_id, c.version, c.created_at, c.created_by, c.updated_at, c.updated_by` + created + `
 		FROM data_changesets c WHERE c.branch_id = ? AND c.action_type = 'CREATE')`}
+	return src.withFormulas(o)
 }
 
 func branchSources(o *Object, branchID string, withDeleted bool) sources {
@@ -318,8 +323,11 @@ func (s *Service) editBranch(ctx context.Context, a Actor, appID, objectID, bran
 func (s *Service) CreateBranchRecord(ctx context.Context, a Actor, appID, objectID, branchID string, values map[string]any) (string, error) {
 	id := newID()
 	return id, s.editBranch(ctx, a, appID, objectID, branchID, func(tx *sql.Tx, sc *Schema, o *Object, b Branch) error {
-		enc, err := s.encodeValues(ctx, tx, sc, o, branchSources(o, b.ID, false), id, values, true)
+		enc, err := s.encodeValues(ctx, tx, sc, o, branchSources(o, b.ID, false), a, id, values, true)
 		if err != nil {
+			return err
+		}
+		if err := o.checkConditions(enc, everyField); err != nil {
 			return err
 		}
 		c := b.newChangeset(id, actionCreate)
@@ -331,35 +339,42 @@ func (s *Service) CreateBranchRecord(ctx context.Context, a Actor, appID, object
 }
 
 // branchRecord は編集対象の合成後のレコードと差分を読み、版を確かめる。
-func branchRecord(ctx context.Context, tx *sql.Tx, o *Object, b Branch, id string, version int64) (*changeset, error) {
+func branchRecord(ctx context.Context, tx *sql.Tx, o *Object, b Branch, id string, version int64) (Record, *changeset, error) {
 	cur, err := getRecord(ctx, tx, o, overlay(o, b.ID, true), id)
 	if err != nil {
-		return nil, err
+		return cur, nil, err
 	}
 	if cur.Version != version {
-		return nil, fail(CodeConflict, "他の人がこのレコードを更新しました。最新の内容を確認してください")
+		return cur, nil, fail(CodeConflict, "他の人がこのレコードを更新しました。最新の内容を確認してください")
 	}
 	if cur.Action == "" {
-		return b.newChangeset(id, actionUpdate), nil
+		return cur, b.newChangeset(id, actionUpdate), nil
 	}
 	sets, err := loadChangesets(ctx, tx, b.ID, id)
 	if err != nil {
-		return nil, err
+		return cur, nil, err
 	}
-	return sets[0], nil
+	return cur, sets[0], nil
 }
 
 func (s *Service) UpdateBranchRecord(ctx context.Context, a Actor, appID, objectID, branchID, id string, version int64, values map[string]any) error {
 	return s.editBranch(ctx, a, appID, objectID, branchID, func(tx *sql.Tx, sc *Schema, o *Object, b Branch) error {
-		c, err := branchRecord(ctx, tx, o, b, id, version)
+		cur, c, err := branchRecord(ctx, tx, o, b, id, version)
 		if err != nil {
 			return err
 		}
 		if c.action == actionDelete {
 			return fail(CodeConflict, "このレコードは削除予定です。編集するには変更を取り消してください")
 		}
-		enc, err := s.encodeValues(ctx, tx, sc, o, branchSources(o, b.ID, false), id, values, false)
+		enc, err := s.encodeValues(ctx, tx, sc, o, branchSources(o, b.ID, false), a, id, values, false)
 		if err != nil {
+			return err
+		}
+		if err := o.checkConditions(overlaid(cur.raw, enc), func(id string) bool {
+			f, _ := o.field(id)
+			v, ok := enc[id]
+			return ok && !f.sameRaw(cur.raw[id], v)
+		}); err != nil {
 			return err
 		}
 		var main Record // 新規作成の行なら空のまま
@@ -379,7 +394,7 @@ func (s *Service) UpdateBranchRecord(ctx context.Context, a Actor, appID, object
 
 func (s *Service) DeleteBranchRecord(ctx context.Context, a Actor, appID, objectID, branchID, id string, version int64) error {
 	return s.editBranch(ctx, a, appID, objectID, branchID, func(tx *sql.Tx, sc *Schema, o *Object, b Branch) error {
-		c, err := branchRecord(ctx, tx, o, b, id, version)
+		_, c, err := branchRecord(ctx, tx, o, b, id, version)
 		if err != nil {
 			return err
 		}
@@ -419,8 +434,15 @@ func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, 
 		if f.Unique {
 			return invalid("重複禁止の項目は一括で変更できません")
 		}
+		if f.Type == TypeFormula {
+			return invalid("数式の項目は変更できません")
+		}
+		rules, err := o.conditions()
+		if err != nil {
+			return err
+		}
 		srcOf := branchSources(o, b.ID, false)
-		next, err := s.bulkFunc(ctx, tx, sc, o, srcOf, f, in)
+		next, err := s.bulkFunc(ctx, tx, sc, o, srcOf, a, f, in)
 		if err != nil {
 			return err
 		}
@@ -457,6 +479,12 @@ func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, 
 			if f.sameRaw(r.raw[f.ID], v) {
 				continue
 			}
+			if why := f.violation(v); why != "" {
+				return invalid("「%s」: %s", r.Title, why)
+			}
+			for id, why := range rules.check(overlaid(r.raw, map[string]any{f.ID: v}), func(id string) bool { return id == f.ID }) {
+				return invalid("「%s」の「%s」: %s", r.Title, o.label(id), why)
+			}
 			c := byID[r.ID]
 			mainValue := r.raw[f.ID]
 			if c == nil {
@@ -489,9 +517,9 @@ func recordsByID(ctx context.Context, tx *sql.Tx, o *Object, ids []string) (map[
 }
 
 // bulkFunc は現在値から新しい値を求める関数を返す。空の値は加算・割合の対象にしない。
-func (s *Service) bulkFunc(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf sources, f Field, in BulkEdit) (func(any) (any, error), error) {
+func (s *Service) bulkFunc(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf sources, a Actor, f Field, in BulkEdit) (func(any) (any, error), error) {
 	if in.Op == "set" {
-		enc, err := s.encodeValues(ctx, tx, sc, o, srcOf, "", map[string]any{f.ID: in.Value}, false)
+		enc, err := s.encodeValues(ctx, tx, sc, o, srcOf, a, "", map[string]any{f.ID: in.Value}, false)
 		return func(any) (any, error) { return enc[f.ID], nil }, err
 	}
 	if f.Type != TypeInteger && f.Type != TypeDecimal {
@@ -731,10 +759,40 @@ func validateBranch(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Br
 	mark := func(e *DiffEntry, f Field, why string) {
 		i := slices.IndexFunc(e.Cells, func(c DiffCell) bool { return c.FieldID == f.ID })
 		if i < 0 {
-			e.Cells = append(e.Cells, DiffCell{FieldID: f.ID})
+			c := DiffCell{FieldID: f.ID}
+			if e.main != nil { // ブランチでは変えていない項目
+				v := e.main.Values[f.ID]
+				c = DiffCell{FieldID: f.ID, Base: v, Main: v, Branch: v}
+			}
+			e.Cells = append(e.Cells, c)
 			i = len(e.Cells) - 1
 		}
 		e.Cells[i].Problem = why
+	}
+	rules, err := o.conditions()
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Action == actionDelete || e.Conflict == conflictDeleted {
+			continue
+		}
+		raw := map[string]any{}
+		if e.main != nil {
+			raw = maps.Clone(e.main.raw)
+		}
+		for id, c := range e.set.changes {
+			raw[id] = c.New
+			if f, ok := o.field(id); ok {
+				if why := f.violation(c.New); why != "" {
+					mark(e, f, why)
+				}
+			}
+		}
+		for id, why := range rules.check(raw, func(id string) bool { _, ok := e.set.changes[id]; return ok }) {
+			f, _ := o.field(id)
+			mark(e, f, why)
+		}
 	}
 	srcOf := branchSources(o, b.ID, false)
 	src := srcOf(o)
@@ -1078,6 +1136,9 @@ func applyDiff(ctx context.Context, tx *sql.Tx, a Actor, o *Object, b Branch, en
 			var cols []string
 			var args []any
 			for _, f := range o.Fields {
+				if f.Type == TypeFormula {
+					continue
+				}
 				var old any
 				if e.main != nil {
 					old = e.main.raw[f.ID]

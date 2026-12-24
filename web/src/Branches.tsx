@@ -146,7 +146,7 @@ function EntryCard({ entry: e, object, refs, take, choose, href, revert }: {
 export function BulkEdit({ url, appId, object, filters, search, total, onClose, done }: {
   url: string; appId: string; object: Obj; filters: Filter[]; search: string; total: number; onClose: () => void; done: () => void
 }) {
-  const fields = object.fields.filter(f => !f.unique)
+  const fields = object.fields.filter(f => !f.unique && f.type !== 'formula')
   const [fieldId, setField] = useState(fields[0]?.id ?? '')
   const [op, setOp] = useState('set')
   const [value, setValue] = useState<Value>(null)

@@ -18,11 +18,14 @@ import (
 
 var typeNames = map[FieldType]string{
 	TypeText: "文字列(1行)", TypeLongText: "文字列(複数行)", TypeInteger: "整数", TypeDecimal: "小数・金額", TypeBoolean: "チェック",
-	TypeDate: "日付", TypeDateTime: "日時", TypeSelect: "選択(1つ)", TypeMultiSelect: "選択(複数)", TypeUser: "ユーザー", TypeRelation: "他テーブルの参照",
+	TypeDate: "日付", TypeDateTime: "日時", TypeSelect: "選択(1つ)", TypeMultiSelect: "選択(複数)", TypeUser: "ユーザー", TypeRelation: "他テーブルの参照", TypeFormula: "数式",
 }
 
 // sameType は、格納している値を変換せずにそのまま使えるかどうか。
 func sameType(a, b Field) bool {
+	if a.Type == TypeFormula && b.Type == TypeFormula {
+		return true
+	}
 	return a.Type == b.Type && a.Options.Scale == b.Options.Scale && a.Options.TargetObjectID == b.Options.TargetObjectID
 }
 
@@ -30,7 +33,7 @@ func convertible(from, to FieldType) bool {
 	isText := func(t FieldType) bool { return t == TypeText || t == TypeLongText }
 	isNumber := func(t FieldType) bool { return t == TypeInteger || t == TypeDecimal }
 	isChoice := func(t FieldType) bool { return t == TypeSelect || t == TypeMultiSelect }
-	if isID := func(t FieldType) bool { return t == TypeUser || t == TypeRelation }; isID(from) || isID(to) {
+	if isID := func(t FieldType) bool { return t == TypeUser || t == TypeRelation || t == TypeFormula }; isID(from) || isID(to) {
 		return false
 	}
 	return isText(from) || isText(to) || isNumber(from) && isNumber(to) || isChoice(from) && isChoice(to)
@@ -38,6 +41,7 @@ func convertible(from, to FieldType) bool {
 
 // text は DB の値を人が読む文字列にする。
 func (f Field) text(raw any) string {
+	f = f.value()
 	label := func(id string) string {
 		for _, c := range f.Options.Choices {
 			if c.ID == id {
@@ -256,6 +260,9 @@ func checkField(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, old, now
 		}
 		return
 	}
+	if (old == nil || old.Type == TypeFormula) && (now == nil || now.Type == TypeFormula) {
+		return // 値を持たない
+	}
 	from := " FROM " + o.table()
 	if old == nil {
 		if rows := count("SELECT count(*)" + from); now.Required && rows > 0 {
@@ -298,6 +305,12 @@ func checkField(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, old, now
 		if now.Unique && !old.Unique {
 			if dup := count("SELECT count(*) FROM (SELECT 1" + from + " WHERE " + old.col() + " IS NOT NULL GROUP BY " + old.col() + " HAVING count(*) > 1)"); dup > 0 {
 				n.block("「%s」には重複した値が%d種類あるため、重複禁止にできません", old.Label, dup)
+			}
+		}
+		if now.Options.Rule != nil && jsonOf(now.Options.Rule) != jsonOf(old.Options.Rule) && err == nil {
+			var bad int
+			if bad, err = countViolations(ctx, tx, o, *now); bad > 0 {
+				n.warn("既存の%d件が入力規則に合っていません。次に編集するときに直す必要があります", bad)
 			}
 		}
 		if now.Required && !old.Required {
@@ -360,6 +373,8 @@ func typeName(sc *Schema, f Field) string {
 	switch f.Type {
 	case TypeDecimal:
 		return fmt.Sprintf("小数(%d桁)", f.Options.Scale)
+	case TypeFormula:
+		return fmt.Sprintf("数式(数値は小数%d桁)", f.Options.Scale)
 	case TypeRelation:
 		if o, err := sc.object(f.Options.TargetObjectID); err == nil {
 			return "「" + o.Label + "」の参照"
@@ -386,7 +401,7 @@ func loadFormerFields(ctx context.Context, tx *sql.Tx) (formerFields, error) {
 		var opts string
 		err := r.Scan(&f.ID, &f.untilSeq, &f.Type, &opts, &f.changed)
 		if err == nil {
-			err = json.Unmarshal([]byte(opts), &f.Options)
+			err = unmarshal(opts, &f.Options)
 		}
 		out[f.ID] = append(out[f.ID], f)
 		return struct{}{}, err

@@ -236,6 +236,9 @@ func (m *merger) object(c *SchemaChange, base, main, branch Object) Object {
 		f := merge3(m, b, mn, r, SchemaChange{Key: "field:" + id, Kind: "field", Object: branch.Label, Name: name},
 			func(f Field) string {
 				d := m.typeName(f)
+				if f.Type == TypeFormula {
+					d += " = " + showFormula(f.Options.Formula, m.label)
+				}
 				if f.Required {
 					d += "・必須"
 				}
@@ -259,6 +262,14 @@ func (m *merger) object(c *SchemaChange, base, main, branch Object) Object {
 	out.TitleFieldID = pick(m, c, "title", "見出しの項目", base.TitleFieldID, main.TitleFieldID, branch.TitleFieldID, titleName)
 	if f, ok := out.field(out.TitleFieldID); !ok || f.Type != TypeText {
 		out.TitleFieldID = ""
+	}
+
+	for i := range out.Fields { // 結果の型は、合わせた後の項目から決め直す。成り立たない式は check で見つける
+		if f := &out.Fields[i]; f.Type == TypeFormula {
+			if p, err := out.compile(*f); err == nil {
+				f.Options.Result = p.resultType(f.Options.Scale)
+			}
+		}
 	}
 
 	// 並び順は、3者に共通する項目の相対順で比べる
@@ -354,7 +365,38 @@ func (m *merger) field(c *SchemaChange, base, main, branch Field) Field {
 	} else {
 		out.Options.Choices = nil
 	}
+	out.Options.Formula = pick(m, c, "formula", "式", base.Options.Formula, main.Options.Formula, branch.Options.Formula, func(s string) string {
+		return showFormula(s, m.label)
+	})
+	out.Options.Format = pick(m, c, "format", "表示形式", base.Options.Format, main.Options.Format, branch.Options.Format, plain)
+	// 選択肢の名前などは、その値を設定した側の定義で見せる
+	owner := func(same func(Field) bool) Field {
+		for _, f := range []Field{branch, main, base} {
+			if same(f) {
+				return f
+			}
+		}
+		return out
+	}
+	out.Options.Default = pick(m, c, "default", "初期値", base.Options.Default, main.Options.Default, branch.Options.Default, func(v any) string {
+		return describeDefault(owner(func(f Field) bool { return jsonOf(f.Options.Default) == jsonOf(v) }))
+	})
+	out.Options.Rule = pick(m, c, "rule", "入力規則", base.Options.Rule, main.Options.Rule, branch.Options.Rule, func(r *Rule) string {
+		return describeRule(owner(func(f Field) bool { return jsonOf(f.Options.Rule) == jsonOf(r) }), m.label)
+	})
 	return out
+}
+
+// label は、どれかの定義にある項目の名前を返す。
+func (m *merger) label(id string) string {
+	for _, sc := range []*Schema{m.branch, m.main, m.base} {
+		for _, o := range sc.Objects {
+			if f, ok := o.field(id); ok {
+				return f.Label
+			}
+		}
+	}
+	return "(なくなった項目)"
 }
 
 // mergeChoices は選択肢を1つずつ突き合わせる。同じ選択肢への両立しない変更があれば false を返す。
@@ -493,7 +535,7 @@ func (d *SchemaDiff) check(ctx context.Context, tx *sql.Tx, main, final *Schema)
 				}
 			}
 			n := noteOf("field:" + f.ID)
-			if err := final.normalizeField(f); err != nil {
+			if err := final.normalizeField(o, f); err != nil {
 				n.block("「%s」: %s", f.Label, err)
 				continue
 			}
@@ -506,7 +548,7 @@ func (d *SchemaDiff) check(ctx context.Context, tx *sql.Tx, main, final *Schema)
 					continue
 				}
 			}
-			found, err := checkField(ctx, tx, main, o, old, f)
+			found, err := checkField(ctx, tx, main, was, old, f)
 			if err != nil {
 				return err
 			}

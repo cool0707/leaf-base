@@ -12,7 +12,7 @@ web:
 test:
 	go vet ./...
 	go test ./...
-	cd web && npm run check
+	cd web && npm run check && npm test
 
 release: web
 	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/leaf-base-windows-amd64.exe ./cmd/leaf-base

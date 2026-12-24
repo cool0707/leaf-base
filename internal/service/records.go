@@ -264,7 +264,8 @@ func (s *Service) writeRecords(ctx context.Context, a Actor, action, appID, obje
 }
 
 // encodeValues は入力値を検証する。問題があれば全フィールド分をまとめて返す。
-func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf sources, recordID string, in map[string]any, creating bool) (map[string]any, error) {
+// creating なら、渡されなかった項目に初期値を入れる。数式で書かれた入力規則は checkConditions で別に確かめる。
+func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf sources, a Actor, recordID string, in map[string]any, creating bool) (map[string]any, error) {
 	out, bad := map[string]any{}, map[string]string{}
 	for id := range in {
 		if _, ok := o.field(id); !ok {
@@ -273,8 +274,17 @@ func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *O
 	}
 	for _, f := range o.Fields {
 		v, given := in[f.ID]
-		if !given && !creating {
+		if f.Type == TypeFormula {
+			if given {
+				bad[f.ID] = "数式の項目には入力できません"
+			}
 			continue
+		}
+		if !given {
+			if !creating {
+				continue
+			}
+			v = f.defaultValue(a)
 		}
 		enc, err := f.encode(v)
 		if err != nil {
@@ -286,6 +296,10 @@ func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *O
 				bad[f.ID] = "必須項目です"
 			}
 			out[f.ID] = nil
+			continue
+		}
+		if why := f.violation(enc); why != "" {
+			bad[f.ID] = why
 			continue
 		}
 		var exists bool
@@ -324,17 +338,29 @@ func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *O
 		}
 		out[f.ID] = enc
 	}
-	if len(bad) > 0 {
-		return nil, &Error{Code: CodeInvalid, Message: "入力内容を確認してください", Fields: bad}
+	if err := invalidFields(bad); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+func everyField(string) bool { return true }
+
+// overlaid は raw に変更 enc を重ねたもの。
+func overlaid(raw, enc map[string]any) map[string]any {
+	out := maps.Clone(raw)
+	maps.Copy(out, enc)
+	return out
 }
 
 func (s *Service) CreateRecord(ctx context.Context, a Actor, appID, objectID string, values map[string]any) (string, error) {
 	id := newID()
 	return id, s.writeRecords(ctx, a, ActionRecordWrite, appID, objectID, func(tx *sql.Tx, sc *Schema, o *Object) error {
-		enc, err := s.encodeValues(ctx, tx, sc, o, mainSources, id, values, true)
+		enc, err := s.encodeValues(ctx, tx, sc, o, mainSources, a, id, values, true)
 		if err != nil {
+			return err
+		}
+		if err := o.checkConditions(enc, everyField); err != nil {
 			return err
 		}
 		now := store.Now()
@@ -342,6 +368,9 @@ func (s *Service) CreateRecord(ctx context.Context, a Actor, appID, objectID str
 		args := []any{id, now, a.ID, now, a.ID}
 		changes := map[string]cellChange{}
 		for _, f := range o.Fields {
+			if f.Type == TypeFormula {
+				continue
+			}
 			cols, marks, args = cols+","+f.col(), marks+",?", append(args, enc[f.ID])
 			if enc[f.ID] != nil {
 				changes[f.ID] = cellChange{nil, f.decode(enc[f.ID])}
@@ -367,7 +396,7 @@ func (s *Service) UpdateRecord(ctx context.Context, a Actor, appID, objectID, id
 		if cur.Version != version {
 			return fail(CodeConflict, "他の人がこのレコードを更新しました。最新の内容を確認してください")
 		}
-		enc, err := s.encodeValues(ctx, tx, sc, o, mainSources, id, values, false)
+		enc, err := s.encodeValues(ctx, tx, sc, o, mainSources, a, id, values, false)
 		if err != nil {
 			return err
 		}
@@ -384,6 +413,9 @@ func (s *Service) UpdateRecord(ctx context.Context, a Actor, appID, objectID, id
 		}
 		if len(changes) == 0 {
 			return nil
+		}
+		if err := o.checkConditions(overlaid(cur.raw, enc), func(id string) bool { _, ok := changes[id]; return ok }); err != nil {
+			return err
 		}
 		args = append(args, store.Now(), a.ID, id)
 		if _, err := tx.ExecContext(ctx, "UPDATE "+o.table()+" SET "+strings.Join(sets, ", ")+
@@ -414,7 +446,7 @@ func (s *Service) DeleteRecord(ctx context.Context, a Actor, appID, objectID, id
 		}
 		changes := map[string]cellChange{}
 		for _, f := range o.Fields {
-			if cur.raw[f.ID] != nil {
+			if cur.raw[f.ID] != nil && f.Type != TypeFormula {
 				changes[f.ID] = cellChange{cur.Values[f.ID], nil}
 			}
 		}

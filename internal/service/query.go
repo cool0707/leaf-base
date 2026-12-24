@@ -15,6 +15,7 @@ func buildWhere(o *Object, a Actor, filters []Filter, search string) (string, []
 		if !ok {
 			return "", nil, notFound("絞り込み対象のフィールド")
 		}
+		f = f.value()
 		col := f.col()
 		if f.Type == TypeBoolean {
 			col = "coalesce(" + col + ",0)"
@@ -22,8 +23,8 @@ func buildWhere(o *Object, a Actor, filters []Filter, search string) (string, []
 		bad := func(why string) error {
 			return invalid("「%s」の絞り込み条件が正しくありません(%s)", f.Label, why)
 		}
-		isText := f.Type == TypeText || f.Type == TypeLongText
-		isOrdered := f.Type == TypeInteger || f.Type == TypeDecimal || f.Type == TypeDate || f.Type == TypeDateTime
+		isText := isTextType(f.Type)
+		isOrdered := isNumberType(f.Type) || isTimeType(f.Type)
 
 		switch flt.Op {
 		case "empty":
@@ -73,7 +74,7 @@ func buildWhere(o *Object, a Actor, filters []Filter, search string) (string, []
 		pat := "%" + likeEscaper.Replace(search) + "%"
 		or := []string{"0"}
 		for _, f := range o.Fields {
-			if f.Type == TypeText || f.Type == TypeLongText {
+			if isTextType(f.value().Type) {
 				or, args = append(or, f.col()+` LIKE ? ESCAPE '\'`), append(args, pat)
 			}
 		}
@@ -97,7 +98,7 @@ func buildOrder(o *Object, sorts []Sort) (string, []any, error) {
 			if !ok {
 				return "", nil, notFound("並べ替え対象のフィールド")
 			}
-			switch f.Type {
+			switch f.value().Type {
 			case TypeUser, TypeRelation, TypeMultiSelect:
 				return "", nil, invalid("「%s」では並べ替えできません", f.Label)
 			case TypeBoolean:

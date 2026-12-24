@@ -272,7 +272,10 @@ func TestSchemaChanges(t *testing.T) {
 	e := setupApp(t)
 	id := e.create(e.orders, map[string]any{e.title: "同じ", e.status: e.choices["完了"]})
 	e.create(e.orders, map[string]any{e.title: "同じ"})
-	upd := func(id string, f Field) error { return e.UpdateField(e.ctx, e.admin, e.app, e.orders, id, f) }
+	upd := func(id string, f Field) error {
+		_, err := e.UpdateField(e.ctx, e.admin, e.app, e.orders, id, f)
+		return err
+	}
 
 	e.code(upd(e.title, Field{Label: "件名", Type: TypeText, Unique: true}), CodeConflict) // 重複あり
 	e.code(upd(e.title, Field{Label: "件名", Type: TypeInteger}), CodeInvalid)

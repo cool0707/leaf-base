@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ApiError, call, get, type AppInfo, type Branch, type Field, type Filter, type Obj, type Rec, type RecPage, type Schema, type Sort, type Value, type View } from './api'
 import { publish, Slot } from './extensions'
-import { Display, FieldInput, isNumeric, isSortable, normalize, same } from './fields'
+import { asValue, Display, FieldInput, isNumeric, isSortable, normalize, same } from './fields'
 import { BulkEdit } from './Branches'
 import { RecordPanel } from './RecordPanel'
 import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, isDev } from './ui'
@@ -76,8 +76,8 @@ export function Grid({ app, object, schema, recordId, reloadSchema, branch, onCh
         <Slot name="list.actions" ctx={{ appId: app.id, object }} />
         {!branch && !isDev(app.id) && <button onClick={() => open('branches')}>ブランチ</button>}
         {!branch && app.canManage && <button onClick={() => open('settings')}>項目の設定</button>}
-        {branch && editable && <button disabled={!data?.total} onClick={() => setPanel('bulk')}>一括編集</button>}
-        {editable && <button className="primary" onClick={() => open('new')}>+ 新規</button>}
+        {branch && editable && object.fields.length > 0 && <button disabled={!data?.total} onClick={() => setPanel('bulk')}>一括編集</button>}
+        {editable && object.fields.length > 0 && <button className="primary" onClick={() => open('new')}>+ 新規</button>}
       </div>
       {panel === 'filter' && <FilterPanel appId={app.id} object={object} refs={data?.refs ?? {}} value={filters} onChange={f => { setFilters(f); setOffset(0) }} />}
       {panel === 'columns' && <div className="panel checks">{object.fields.map(f => <label key={f.id}><input type="checkbox" checked={shown.includes(f)}
@@ -91,14 +91,14 @@ export function Grid({ app, object, schema, recordId, reloadSchema, branch, onCh
         <div className="scroll"><table className="grid">
           <thead><tr><th className="open" />{shown.map(f => {
             const s = sort[0]?.field === f.id ? sort[0] : undefined
-            return <th key={f.id} aria-sort={s ? (s.desc ? 'descending' : 'ascending') : undefined} className={isNumeric(f.type) ? 'num' : ''}>
-              {isSortable(f.type) ? <button onClick={() => toggleSort(f.id)}>{f.label}{s && (s.desc ? ' ▼' : ' ▲')}</button> : f.label}</th>
+            return <th key={f.id} aria-sort={s ? (s.desc ? 'descending' : 'ascending') : undefined} className={isNumeric(asValue(f).type) ? 'num' : ''}>
+              {isSortable(asValue(f).type) ? <button onClick={() => toggleSort(f.id)}>{f.label}{s && (s.desc ? ' ▼' : ' ▲')}</button> : f.label}</th>
           })}</tr></thead>
           <tbody>{data.records.map(r => <tr key={r.id} className={`${r.id === recordId ? 'current' : ''} ${r.action ? 'row-' + r.action.toLowerCase() : ''}`}>
             <td className="open"><button className="icon" aria-label={`${r.title || '無題'}の詳細を開く`} onClick={() => open(r.id)}>⤢</button></td>
             {shown.map(f => <Cell key={f.id} appId={app.id} field={f} rec={r} refs={data.refs} editable={editable && r.action !== 'DELETE'} save={v => saveCell(r, f, v)} />)}</tr>)}</tbody>
         </table>
-          {data.records.length === 0 && <div className="empty">{filters.length || search ? '条件に合うレコードがありません' : 'レコードはまだありません'}</div>}
+          {data.records.length === 0 && <div className="empty">{object.fields.length === 0 ? <>項目がまだありません。{app.canManage && <a href={`#/apps/${app.id}/${object.id}/settings`}>項目の設定</a>}{app.canManage && 'から追加してください。'}</> : filters.length || search ? '条件に合うレコードがありません' : 'レコードはまだありません'}</div>}
         </div>
         <div className="pager"><span>{data.total.toLocaleString()}件{data.total > 0 && `中 ${offset + 1}〜${Math.min(offset + PAGE, data.total)}`}</span>
           <button disabled={offset === 0} onClick={() => setOffset(offset - PAGE)}>前へ</button>
@@ -111,13 +111,14 @@ export function Grid({ app, object, schema, recordId, reloadSchema, branch, onCh
 }
 
 function Cell({ appId, field, rec, refs, editable, save }: { appId: string; field: Field; rec: Rec; refs: Record<string, string>; editable: boolean; save: (v: Value) => Promise<boolean> }) {
+  const computed = field.type === 'formula'
   const [draft, setDraft] = useState<{ value: Value }>()
   const td = useRef<HTMLTableCellElement>(null)
   const busy = useRef(false)
   const value = rec.values[field.id]
 
   const begin = () => {
-    if (!editable || draft || busy.current) return
+    if (!editable || computed || draft || busy.current) return
     if (field.type === 'boolean') { busy.current = true; void save(!value).finally(() => { busy.current = false }) } else setDraft({ value })
   }
   const commit = async (refocus: boolean) => {
@@ -144,7 +145,7 @@ function Cell({ appId, field, rec, refs, editable, save }: { appId: string; fiel
     if (e.key === 'Enter' || e.key === 'F2' || (e.key === ' ' && field.type === 'boolean')) { e.preventDefault(); begin() }
   }
   return (
-    <td ref={td} tabIndex={0} className={`cell ${isNumeric(field.type) ? 'num' : ''} ${draft ? 'editing' : ''} ${rec.changed?.includes(field.id) ? 'changed' : ''}`} onKeyDown={onKey}
+    <td ref={td} tabIndex={0} className={`cell ${computed ? 'computed' : ''} ${isNumeric(asValue(field).type) ? 'num' : ''} ${draft ? 'editing' : ''} ${rec.changed?.includes(field.id) ? 'changed' : ''}`} onKeyDown={onKey}
       onDoubleClick={field.type === 'boolean' ? undefined : begin} onClick={field.type === 'boolean' ? begin : undefined}
       onBlur={e => { if (draft && !e.currentTarget.contains(e.relatedTarget)) void commit(false) }}>
       {draft ? <div className="editor"><FieldInput autoFocus appId={appId} field={field} value={draft.value} refs={refs} onChange={v => setDraft({ value: v })} /></div>
@@ -157,7 +158,7 @@ const opLabels: Record<string, string> = {
   contains: 'を含む', starts: 'で始まる', eq: 'と等しい', ne: 'と異なる', gt: 'より大きい', gte: '以上', lt: 'より小さい', lte: '以下', empty: 'が空', not_empty: 'が空でない',
 }
 const opsFor = (f: Field): string[] => {
-  switch (f.type) {
+  switch (asValue(f).type) {
     case 'text': case 'longtext': return ['contains', 'starts', 'eq', 'ne', 'empty', 'not_empty']
     case 'integer': case 'decimal': case 'date': return ['eq', 'ne', 'gte', 'lte', 'gt', 'lt', 'empty', 'not_empty']
     case 'datetime': return ['gte', 'lt', 'empty', 'not_empty']
@@ -182,7 +183,7 @@ function FilterPanel({ appId, object, refs, value, onChange }: { appId: string; 
     }, 400)
     return () => clearTimeout(t)
   }, [rows, onChange])
-  const initial = (f: Field): Filter => ({ field: f.id, op: opsFor(f)[0]!, value: f.type === 'boolean' ? true : null })
+  const initial = (f: Field): Filter => ({ field: f.id, op: opsFor(f)[0]!, value: asValue(f).type === 'boolean' ? true : null })
   const set = (i: number, f: Filter) => setRows(rows.map((r, j) => (j === i ? f : r)))
   return (
     <div className="panel">
@@ -190,7 +191,7 @@ function FilterPanel({ appId, object, refs, value, onChange }: { appId: string; 
         const f = object.fields.find(x => x.id === r.field)
         if (!f) return null
         // 複数選択の「を含む」は1つの選択肢を選ぶ
-        const input: Field = f.type === 'multiselect' ? { ...f, type: 'select' } : f
+        const input: Field = f.type === 'multiselect' ? { ...f, type: 'select' } : asValue(f)
         return <div className="row" key={i}>
           <select aria-label="項目" value={r.field} onChange={e => set(i, initial(object.fields.find(x => x.id === e.target.value)!))}>{object.fields.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select>
           {needsValue(r.op) && (f.type === 'user' && r.value === '@me' ? <span className="chip">自分</span>

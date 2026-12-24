@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { ApiError, call, get, type AppInfo, type Branch, type Change, type Obj, type Rec, type RecPage, type Schema, type Task, type Values } from './api'
 import { publish, recordTabs, Slot } from './extensions'
-import { Display, FieldInput, normalize, same } from './fields'
+import { defaultValues, Display, FieldInput, normalize, same } from './fields'
 import { TaskForm, TaskList } from './Tasks'
-import { dateTime, go, isDev, message, Pending, toast, toastError, useLoad, useUserName } from './ui'
+import { dateTime, go, isDev, message, Pending, toast, toastError, useLoad, useSession, useUserName } from './ui'
 
 interface Props { app: AppInfo; object: Obj; schema: Schema; recordId?: string; branch?: Branch; editable: boolean; onClose: () => void; onSaved: () => void }
 
@@ -51,11 +51,13 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
   app: AppInfo; object: Obj; rec?: Rec; refs: Record<string, string>; base: string; param: string; editable: boolean
   setDirty: (d: boolean) => void; reload: () => Promise<void>; saved: (id: string) => Promise<void>; deleted: () => void
 }) {
-  const [values, setValues] = useState<Values>(rec?.values ?? {})
+  const { me } = useSession()
+  const [initial] = useState<Values>(() => rec?.values ?? defaultValues(object.fields, me.id))
+  const [values, setValues] = useState<Values>(initial)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [failure, setFailure] = useState<unknown>()
   const [busy, setBusy] = useState(false)
-  const changed = object.fields.filter(f => !same(values[f.id], rec?.values[f.id]) && !(f.type === 'boolean' && !values[f.id] && !rec?.values[f.id]))
+  const changed = object.fields.filter(f => f.type !== 'formula' && !same(values[f.id], initial[f.id]) && !(f.type === 'boolean' && !values[f.id] && !initial[f.id]))
   const dirty = changed.length > 0
   useEffect(() => { setDirty(dirty) }, [dirty, setDirty])
   useEffect(() => { void publish('record.show', { appId: app.id, object, record: rec }) }, [app.id, object, rec])
@@ -64,7 +66,9 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
   const save = async () => {
     setBusy(true); setErrors({}); setFailure(undefined)
     try {
-      const payload: Values = Object.fromEntries(changed.map(f => [f.id, normalize(values[f.id])]))
+      // 新規のときは、見えている初期値も(消したことも含めて)そのまま送る
+      const sent = rec ? changed : object.fields.filter(f => changed.includes(f) || f.id in initial)
+      const payload: Values = Object.fromEntries(sent.map(f => [f.id, normalize(values[f.id])]))
       const e = await publish('record.beforeSave', { appId: app.id, object, record: rec, values: payload, errors: {} })
       if (Object.keys(e.errors).length) throw new ApiError('invalid', '入力内容を確認してください', e.errors)
       const id = rec ? (await call('PATCH', `${base}/${rec.id}?${param}`, { version: rec.version, values: e.values }), rec.id)
@@ -86,7 +90,8 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
     <form className="stack" onSubmit={e => { e.preventDefault(); void save() }}>
       {object.fields.length === 0 && <p className="muted">項目がありません</p>}
       {object.fields.map(f => <div className="field" key={f.id}><span>{f.label}{f.required && <em className="req">必須</em>}</span>
-        {editable ? <FieldInput appId={app.id} field={f} value={values[f.id]} refs={refs} invalid={!!errors[f.id]} onChange={v => change(f.id, v)} />
+        {f.type === 'formula' ? <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} />{editable && (dirty || !rec) && <small className="muted"> 保存すると計算します</small>}</div>
+          : editable ? <FieldInput appId={app.id} field={f} value={values[f.id]} refs={refs} invalid={!!errors[f.id]} onChange={v => change(f.id, v)} />
           : <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} /></div>}
         {errors[f.id] && <small className="err" role="alert">{errors[f.id]}</small>}</div>)}
       {rec && <small className="muted">作成 {dateTime(rec.createdAt)} {nameOf(rec.createdBy)}<br />更新 {dateTime(rec.updatedAt)} {nameOf(rec.updatedBy)}</small>}

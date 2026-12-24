@@ -1,12 +1,15 @@
 import { useContext, useEffect, useRef, useState } from 'react'
-import { get, type Field, type FieldType, type RecPage, type Value } from './api'
+import { get, type Field, type FieldType, type RecPage, type Value, type Values } from './api'
+import { formatNumber, formatText, formatTime, localTime, shift } from './format'
 import { BranchContext, dateTime, UserOptions, useUserName } from './ui'
 
 export const typeLabels: Record<FieldType, string> = {
   text: '文字列(1行)', longtext: '文字列(複数行)', integer: '整数', decimal: '小数・金額', boolean: 'チェック',
-  date: '日付', datetime: '日時', select: '選択(1つ)', multiselect: '選択(複数)', user: 'ユーザー', relation: '他テーブルの参照',
+  date: '日付', datetime: '日時', select: '選択(1つ)', multiselect: '選択(複数)', user: 'ユーザー', relation: '他テーブルの参照', formula: '数式',
 }
 
+/** 数式の項目を、計算結果の型の項目とみなす。 */
+export const asValue = (f: Field): Field => (f.type === 'formula' ? { ...f, type: f.options.result ?? 'text' } : f)
 export const isNumeric = (t: FieldType) => t === 'integer' || t === 'decimal'
 export const isSortable = (t: FieldType) => t !== 'user' && t !== 'relation' && t !== 'multiselect'
 
@@ -15,11 +18,27 @@ const grouped = (s: string) => {
   return whole.replace(/\B(?=(\d{3})+$)/g, ',') + (frac === undefined ? '' : '.' + frac)
 }
 
-export function Display({ field, value, refs }: { field: Field; value: Value; refs: Record<string, string> }) {
+/** 表示形式を適用する。適用できない型なら undefined。 */
+export function formatValue(field: Field, value: string) {
+  const { type, options: { format } } = asValue(field)
+  if (!format) return undefined
+  switch (type) {
+    case 'integer': case 'decimal': return formatNumber(value, format)
+    case 'date': return formatTime(value, format)
+    case 'datetime': return formatTime(localTime(value), format)
+    case 'text': case 'longtext': return formatText(value, format)
+    default: return undefined
+  }
+}
+
+export function Display({ field: original, value, refs }: { field: Field; value: Value; refs: Record<string, string> }) {
+  const field = asValue(original)
   const userName = useUserName()
   if (value && typeof value === 'object' && !Array.isArray(value)) return <>{value.text}</>
   if (field.type === 'boolean') return <span aria-label={value ? 'はい' : 'いいえ'}>{value ? '☑' : '☐'}</span>
   if (value === null || value === undefined || value === '') return null
+  const formatted = formatValue(field, String(value))
+  if (formatted) return formatted.color ? <span className={'fmt-' + formatted.color}>{formatted.text}</span> : <>{formatted.text}</>
   const label = (id: string) => field.options.choices?.find(c => c.id === id)?.label ?? '(削除された選択肢)'
   switch (field.type) {
     case 'integer': case 'decimal': return <>{grouped(String(value))}</>
@@ -32,10 +51,18 @@ export function Display({ field, value, refs }: { field: Field; value: Value; re
   }
 }
 
-const pad = (n: number) => String(n).padStart(2, '0')
-const toLocalInput = (iso: string) => {
-  const d = new Date(iso)
-  return `${String(d.getFullYear()).padStart(4, '0')}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+const toLocalInput = (iso: string) => localTime(iso).slice(0, 16)
+
+/** 新しいレコードに入れておく初期値。 */
+export function defaultValues(fields: Field[], userId: string): Values {
+  const now = new Date()
+  now.setSeconds(0, 0)
+  const dynamic: Partial<Record<FieldType, [string, string]>> = { date: ['@today', localTime(now.toISOString()).slice(0, 10)], datetime: ['@now', now.toISOString()], user: ['@me', userId] }
+  return Object.fromEntries(fields.flatMap(f => {
+    const v = f.options.default
+    const d = dynamic[f.type]
+    return v === undefined || v === null ? [] : [[f.id, d && d[0] === v ? d[1] : v]]
+  }))
 }
 
 interface InputProps {
@@ -52,7 +79,10 @@ export function FieldInput({ appId, field, value, refs, onChange, autoFocus, inv
     case 'longtext':
       return <textarea rows={4} {...common} value={text} onChange={e => onChange(e.target.value)} />
     case 'integer': case 'decimal': // 桁落ちを避けるため文字列のまま送る
-      return <input {...common} inputMode="decimal" className="num" value={text} onChange={e => onChange(e.target.value.replace(/[,\s]/g, '').normalize('NFKC'))} />
+      return <input {...common} inputMode="decimal" className="num" value={text} onChange={e => {
+        const v = e.target.value.replace(/[,\s]/g, '').normalize('NFKC')
+        onChange(/^-?\d+(\.\d+)?%$/.test(v) ? shift(v.slice(0, -1), -2) : v) // 10% は 0.1 として扱う
+      }} />
     case 'date':
       return <input type="date" max="9999-12-31" {...common} value={text} onChange={e => onChange(e.target.value)} />
     case 'datetime':

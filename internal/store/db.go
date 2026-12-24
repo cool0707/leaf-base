@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
@@ -22,6 +23,13 @@ type DB struct {
 	path string
 	w, r *sql.DB
 	gate chan struct{} // 書き込みの順番待ち。database/sql のプール待ちは順序を保証しないため自前で持つ
+}
+
+// RegisterFunction は SQL から呼べる関数を登録する。同じ引数には同じ値を返すこと。DBを開く前に呼ぶ。
+func RegisterFunction(name string, fn func([]driver.Value) (driver.Value, error)) {
+	sqlite.MustRegisterDeterministicScalarFunction(name, -1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		return fn(args)
+	})
 }
 
 func dsn(path string, params ...string) (string, error) {

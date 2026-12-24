@@ -38,8 +38,6 @@ export function AppPage({ appId, objectId: target, sub }: { appId: string; objec
       </main>
       {dialog === 'object' && <NameModal title="テーブルを追加" label="テーブル名" onClose={() => setDialog(undefined)} save={async (label, description) => {
         const { id } = await call<{ id: string }>('POST', `/apps/${appId}/objects`, { label, description })
-        // 見出しに使う最初の項目を用意しておく
-        await call('POST', `/apps/${appId}/objects/${id}/fields`, { label: '名前', type: 'text', required: true })
         await reload(); go(`/apps/${appId}/${id}/settings`)
       }} />}
       {dialog === 'app' && <NameModal title="アプリの設定" label="アプリ名" name={app.name} description={app.description} onClose={() => setDialog(undefined)}

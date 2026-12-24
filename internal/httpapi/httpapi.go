@@ -303,7 +303,15 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth, serve
 		if err != nil {
 			return nil, err
 		}
-		return nil, svc.UpdateField(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("field"), in)
+		warnings, err := svc.UpdateField(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("field"), in)
+		return map[string][]string{"warnings": warnings}, err
+	})
+	on("POST "+object+"/formula", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[service.FormulaInput](r)
+		if err != nil {
+			return nil, err
+		}
+		return svc.PreviewFormula(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), in)
 	})
 	on("DELETE "+object+"/fields/{field}", func(r *http.Request, a service.Actor) (any, error) {
 		return nil, svc.DeleteField(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("field"))
