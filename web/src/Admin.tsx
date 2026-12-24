@@ -98,7 +98,8 @@ function RoleForm({ role, apps, onClose, saved }: { role: Role; apps: AppInfo[];
           <select aria-label="対象アプリ" disabled={p.action === 'system.admin'} value={p.appId} onChange={e => set(i, { appId: e.target.value })}><option value="*">全アプリ</option>{apps.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
           <select aria-label="操作" value={p.action} onChange={e => set(i, { action: e.target.value })}>{Object.entries(actionLabels).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
           <button type="button" className="icon" aria-label="権限を削除" onClick={() => setPerms(perms.filter((_, j) => j !== i))}>✕</button></div>)}
-          <button type="button" onClick={() => setPerms([...perms, { appId: '*', action: 'record.read' }])}>+ 権限を追加</button></fieldset>
+          <button type="button" onClick={() => setPerms([...perms, { appId: '*', action: 'record.read' }])}>+ 権限を追加</button>
+          <p className="muted">テーブルや項目ごとの制限は、アプリの「項目の設定」→「権限を設定」で行います。</p></fieldset>
       </Form>
     </Modal>
   )

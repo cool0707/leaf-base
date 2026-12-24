@@ -67,7 +67,7 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
     setBusy(true); setErrors({}); setFailure(undefined)
     try {
       // 新規のときは、見えている初期値も(消したことも含めて)そのまま送る
-      const sent = rec ? changed : object.fields.filter(f => changed.includes(f) || f.id in initial)
+      const sent = rec ? changed : object.fields.filter(f => !f.readOnly && (changed.includes(f) || f.id in initial))
       const payload: Values = Object.fromEntries(sent.map(f => [f.id, normalize(values[f.id])]))
       const e = await publish('record.beforeSave', { appId: app.id, object, record: rec, values: payload, errors: {} })
       if (Object.keys(e.errors).length) throw new ApiError('invalid', '入力内容を確認してください', e.errors)
@@ -91,8 +91,8 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
       {object.fields.length === 0 && <p className="muted">項目がありません</p>}
       {object.fields.map(f => <div className="field" key={f.id}><span>{f.label}{f.required && <em className="req">必須</em>}</span>
         {f.type === 'formula' ? <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} />{editable && (dirty || !rec) && <small className="muted"> 保存すると計算します</small>}</div>
-          : editable ? <FieldInput appId={app.id} field={f} value={values[f.id]} refs={refs} invalid={!!errors[f.id]} onChange={v => change(f.id, v)} />
-          : <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} /></div>}
+          : editable && !f.readOnly ? <FieldInput appId={app.id} field={f} value={values[f.id]} refs={refs} invalid={!!errors[f.id]} onChange={v => change(f.id, v)} />
+          : <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} />{editable && <small className="muted"> 編集する権限がありません</small>}</div>}
         {errors[f.id] && <small className="err" role="alert">{errors[f.id]}</small>}</div>)}
       {rec && <small className="muted">作成 {dateTime(rec.createdAt)} {nameOf(rec.createdBy)}<br />更新 {dateTime(rec.updatedAt)} {nameOf(rec.updatedBy)}</small>}
       {failure !== undefined && <div className="notice error" role="alert">{message(failure)}

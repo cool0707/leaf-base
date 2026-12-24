@@ -15,12 +15,13 @@ export function BranchList({ app, object }: { app: AppInfo; object: Obj }) {
   const nameOf = useUserName()
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
+  const canDraft = app.canDraft && !object.readOnly
   const link = (id: string) => `/apps/${app.id}/${object.id}~${id}`
   if (!data) return <Pending error={error} />
   return (
     <div className="page">
       <a href={`#/apps/${app.id}/${object.id}`}>← 一覧に戻る</a>
-      <div className="row between"><h1>{object.label}のデータブランチ</h1>{app.canDraft && <button className="primary" onClick={() => setCreating(true)}>+ ブランチを作成</button>}</div>
+      <div className="row between"><h1>{object.label}のデータブランチ</h1>{canDraft && <button className="primary" onClick={() => setCreating(true)}>+ ブランチを作成</button>}</div>
       <p className="muted">本番のデータを変えずに、まとめて下書き・確認してから反映できます。</p>
       {data.length > 0 && <table className="plain"><thead><tr><th>名前</th><th>状態</th><th>変更</th><th>作成</th></tr></thead><tbody>
         {data.map(b => <tr key={b.id}><td><a href={'#' + link(b.id) + (isOpen(b) ? '' : '/review')}>{b.name}</a></td><td><span className="chip">{statuses[b.status]}</span></td>
@@ -70,8 +71,9 @@ function Review({ app, object, url, changed }: { app: AppInfo; object: Obj; url:
   const { data, error, reload } = useLoad(() => get<Diff>(`${url}/diff?limit=${PAGE}&offset=${offset}`), [url, offset])
   if (!data) return <Pending error={error} />
   const { branch: b, entries, refs } = data
-  const conflicts = entries.filter(e => e.conflict)
-  const canResolve = b.status === 'draft' ? app.canDraft : b.status === 'in_review' && app.canMerge
+  const canDraft = app.canDraft && !object.readOnly
+  const conflicts = entries.filter(e => e.conflict && !e.locked)
+  const canResolve = b.status === 'draft' ? canDraft : b.status === 'in_review' && app.canMerge
   const keys = (e: DiffEntry) => (e.conflict === 'cells' ? e.cells.filter(c => c.conflict).map(c => c.fieldId) : [''])
   const decided = conflicts.filter(e => keys(e).every(k => takes[e.recordId]?.[k]))
   const act = async (fn: () => Promise<unknown>, done: string) => {
@@ -89,23 +91,24 @@ function Review({ app, object, url, changed }: { app: AppInfo; object: Obj; url:
     <div className="page review">
       <div className="row between"><h1>変更 {data.total.toLocaleString()}件</h1>
         <div className="row">
-          {isOpen(b) && (app.canMerge || (b.createdBy === me.id && app.canDraft)) && <button className="danger" disabled={busy} onClick={() => { if (confirm(`ブランチ「${b.name}」を破棄しますか？\nこのブランチの変更は反映できなくなります。`)) void setStatus('discarded', '破棄しました') }}>破棄</button>}
-          {b.status === 'draft' && app.canDraft && <button className="primary" disabled={busy || data.total === 0} onClick={() => setStatus('in_review', 'レビューを依頼しました')}>レビューを依頼</button>}
-          {b.status === 'in_review' && (app.canDraft || app.canMerge) && <button disabled={busy} onClick={() => setStatus('draft', '下書きに戻しました')}>下書きに戻す</button>}
-          {b.status === 'in_review' && app.canMerge && <button className="primary" disabled={busy || blocked} onClick={() => {
+          {isOpen(b) && (app.canMerge || (b.createdBy === me.id && canDraft)) && <button className="danger" disabled={busy} onClick={() => { if (confirm(`ブランチ「${b.name}」を破棄しますか？\nこのブランチの変更は反映できなくなります。`)) void setStatus('discarded', '破棄しました') }}>破棄</button>}
+          {b.status === 'draft' && canDraft && <button className="primary" disabled={busy || data.total === 0} onClick={() => setStatus('in_review', 'レビューを依頼しました')}>レビューを依頼</button>}
+          {b.status === 'in_review' && (canDraft || app.canMerge) && <button disabled={busy} onClick={() => setStatus('draft', '下書きに戻しました')}>下書きに戻す</button>}
+          {b.status === 'in_review' && app.canMerge && <button className="primary" disabled={busy || blocked || data.hidden > 0} onClick={() => {
             if (confirm(`${data.total.toLocaleString()}件の変更を本番に反映しますか？`)) void act(() => call('POST', `${url}/merge`, { version: b.version }), '本番に反映しました')
           }}>本番に反映</button>}
         </div></div>
       {b.closedAt && <p className="muted">{dateTime(b.closedAt)} に{nameOf(b.closedBy)}が{b.status === 'merged' ? '本番へ反映' : '破棄'}しました</p>}
       {b.status === 'in_review' && !app.canMerge && <p className="muted">承認者の確認を待っています。内容を直すには下書きに戻してください。</p>}
+      {b.status === 'in_review' && app.canMerge && data.hidden > 0 && <div className="notice error">閲覧権限のない項目の変更が{data.hidden}件に含まれているため、反映できません。すべての項目を見られる人が反映してください。</div>}
       {data.conflicts > 0 && <div className="notice error"><span>{data.conflicts}件の競合があります。ブランチの作成後に、本番でも同じ内容が変更されました。{canResolve ? '採用する値を選んでください。' : ''}</span>
         {canResolve && conflicts.length > 0 && <span className="row"><button onClick={() => chooseAll('main')}>すべて本番</button><button onClick={() => chooseAll('branch')}>すべてブランチ</button>
           <button className="primary" disabled={busy || decided.length === 0} onClick={() => act(() => call('POST', `${url}/resolve`, { seq: data.seq, records: decided.map(e => ({ recordId: e.recordId, take: takes[e.recordId] })) }), '競合を解消しました')}>選んだ{decided.length}件を確定</button></span>}</div>}
       {data.problems > 0 && <div className="notice error">本番に反映できない変更が{data.problems}件あります。{b.status === 'in_review' ? '下書きに戻して修正してください。' : '修正してください。'}</div>}
       {data.total === 0 && <p className="muted">まだ変更がありません</p>}
-      {entries.map(e => <EntryCard key={e.recordId} entry={e} object={object} refs={refs} take={takes[e.recordId]} choose={canResolve ? (k, t) => choose(e.recordId, k, t) : undefined}
+      {entries.map(e => <EntryCard key={e.recordId} entry={e} object={object} refs={refs} take={takes[e.recordId]} choose={canResolve && !e.locked ? (k, t) => choose(e.recordId, k, t) : undefined}
         href={isOpen(b) && e.conflict !== 'deleted' ? `#/apps/${app.id}/${object.id}~${b.id}/${e.recordId}` : undefined}
-        revert={b.status === 'draft' && app.canDraft ? () => { if (confirm('このレコードへの変更を取り消しますか？')) void act(() => call('DELETE', `${url}/changes/${e.recordId}`), '変更を取り消しました') } : undefined} />)}
+        revert={b.status === 'draft' && canDraft ? () => { if (confirm('このレコードへの変更を取り消しますか？')) void act(() => call('DELETE', `${url}/changes/${e.recordId}`), '変更を取り消しました') } : undefined} />)}
       {data.total > PAGE && <div className="pager"><span>{offset + 1}〜{Math.min(offset + PAGE, data.total)}件目</span><button disabled={offset === 0} onClick={() => setOffset(offset - PAGE)}>前へ</button>
         <button disabled={offset + PAGE >= data.total} onClick={() => setOffset(offset + PAGE)}>次へ</button></div>}
     </div>
@@ -135,6 +138,7 @@ function EntryCard({ entry: e, object, refs, take, choose, href, revert }: {
     <section className={`entry row-${e.action.toLowerCase()}`} aria-label={e.title || '無題'}>
       <header className="row"><span className="chip">{actionLabels[e.action]}</span><strong>{href ? <a href={href}>{e.title || '(無題)'}</a> : e.title || '(無題)'}</strong><span className="grow" />
         {revert && <button onClick={revert}>取り消す</button>}</header>
+      {e.hidden && <p className="muted">閲覧権限のない項目の変更も含まれています。</p>}
       {e.problem && <p className="err">{e.problem}</p>}
       {e.conflict === 'deleted' && <div className="err">本番で削除されたため、この変更は反映できません。{pick('', 'main', '変更を取り下げる', '削除')}</div>}
       {e.conflict === 'changed' && <div className="err">削除しようとしているレコードが、本番で変更されました。{pick('', 'main', '残す(本番に合わせる)', '削除')}{pick('', 'branch', '削除する', '削除')}</div>}
@@ -146,7 +150,7 @@ function EntryCard({ entry: e, object, refs, take, choose, href, revert }: {
 export function BulkEdit({ url, appId, object, filters, search, total, onClose, done }: {
   url: string; appId: string; object: Obj; filters: Filter[]; search: string; total: number; onClose: () => void; done: () => void
 }) {
-  const fields = object.fields.filter(f => !f.unique && f.type !== 'formula')
+  const fields = object.fields.filter(f => !f.unique && !f.readOnly && f.type !== 'formula')
   const [fieldId, setField] = useState(fields[0]?.id ?? '')
   const [op, setOp] = useState('set')
   const [value, setValue] = useState<Value>(null)

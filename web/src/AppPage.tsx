@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { AccessPage } from './Access'
 import { call, get, type AppInfo, type Schema } from './api'
 import { BranchList, BranchPage } from './Branches'
 import { DevBar, DevList, DevReview } from './DevBranches'
@@ -30,11 +31,12 @@ export function AppPage({ appId, objectId: target, sub }: { appId: string; objec
       <main>
         {dev && <DevBar appId={appId} review={objectId === '_dev'} />}
         {objectId === '_dev' && app.canManage ? (dev ? <DevReview key={appId} appId={appId} /> : <DevList appId={appId} restored={reload} />)
-          : !object ? <div className="empty">{objectId ? 'テーブルが見つかりません' : app.canManage ? '「テーブルを追加」から始めてください' : 'テーブルがまだありません'}</div>
+          : !object ? <div className="empty">{objectId ? 'テーブルが見つかりません' : app.canManage ? '「テーブルを追加」から始めてください' : '見られるテーブルがありません'}</div>
           : sub === 'settings' && app.canManage ? <SchemaEditor key={object.id} appId={appId} object={object} schema={schema} reload={reload} />
+            : sub === 'access' && app.canManage && !dev ? <AccessPage key={object.id} appId={appId} object={object} />
             : branchId ? <BranchPage key={branchId} app={app} object={object} schema={schema} branchId={branchId} sub={sub} reloadSchema={reload} />
               : sub === 'branches' ? <BranchList key={object.id} app={app} object={object} />
-                : <Grid key={object.id} app={app} object={object} schema={schema} recordId={sub === 'settings' ? undefined : sub} reloadSchema={reload} />}
+                : <Grid key={object.id} app={app} object={object} schema={schema} recordId={sub === 'settings' || sub === 'access' ? undefined : sub} reloadSchema={reload} />}
       </main>
       {dialog === 'object' && <NameModal title="テーブルを追加" label="テーブル名" onClose={() => setDialog(undefined)} save={async (label, description) => {
         const { id } = await call<{ id: string }>('POST', `/apps/${appId}/objects`, { label, description })

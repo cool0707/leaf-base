@@ -12,7 +12,7 @@ export interface FieldOptions {
   rule?: Rule
   formula?: string; result?: FieldType // 数式の項目
 }
-export interface Field { id: string; label: string; type: FieldType; required: boolean; unique: boolean; options: FieldOptions }
+export interface Field { id: string; label: string; type: FieldType; required: boolean; unique: boolean; options: FieldOptions; readOnly?: boolean }
 /** text は、型を変える前の値(履歴でだけ現れる)。 */
 export type Value = string | number | boolean | string[] | { text: string } | null | undefined
 export type Values = Record<string, Value>
@@ -20,7 +20,10 @@ export interface Filter { field: string; op: string; value?: Value }
 export interface Sort { field: string; desc?: boolean }
 export interface ViewConfig { columns: string[] | null; filters: Filter[] | null; sort: Sort[] | null }
 export interface View { id: string; name: string; config: ViewConfig }
-export interface Obj { id: string; label: string; description: string; titleFieldId: string; fields: Field[]; views: View[] }
+export interface Obj { id: string; label: string; description: string; titleFieldId: string; fields: Field[]; views: View[]; readOnly?: boolean }
+/** テーブル・項目ごとの権限。fieldId が空ならテーブル全体。grants にないロールは使えない。 */
+export interface AccessRule { objectId: string; fieldId: string; grants: Record<string, 'read' | 'write'> }
+export interface AccessSettings { roles: { id: string; name: string; actions: string[] }[]; rules: AccessRule[] }
 export interface Schema { version: number; objects: Obj[] }
 export interface AppInfo { id: string; name: string; description: string; canManage: boolean; canWrite: boolean; canDraft: boolean; canMerge: boolean }
 export type Action = 'CREATE' | 'UPDATE' | 'DELETE'
@@ -37,8 +40,8 @@ export interface Branch {
   creates: number; updates: number; deletes: number
 }
 export interface DiffCell { fieldId: string; base: Value; main: Value; branch: Value; conflict?: boolean; problem?: string }
-export interface DiffEntry { recordId: string; title: string; action: Action; conflict?: 'cells' | 'deleted' | 'changed'; problem?: string; cells: DiffCell[] }
-export interface Diff { branch: Branch; seq: number; total: number; conflicts: number; problems: number; entries: DiffEntry[]; refs: Record<string, string> }
+export interface DiffEntry { recordId: string; title: string; action: Action; conflict?: 'cells' | 'deleted' | 'changed'; problem?: string; cells: DiffCell[]; hidden?: boolean; locked?: boolean }
+export interface Diff { branch: Branch; seq: number; total: number; conflicts: number; problems: number; hidden: number; entries: DiffEntry[]; refs: Record<string, string> }
 export interface PropChange { key: string; name: string; base: string; main: string; branch: string; conflict?: boolean; take?: 'main' | 'branch' }
 export interface SchemaChange {
   key: string; kind: 'object' | 'field' | 'view'; object: string; name: string; action: Action; detail?: string; props: PropChange[]

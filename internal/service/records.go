@@ -51,7 +51,6 @@ func selectRecords(ctx context.Context, tx *sql.Tx, o *Object, src source, tail 
 	for _, f := range o.Fields {
 		cols += ", " + f.col()
 	}
-	title, hasTitle := o.titleField()
 	return collect(ctx, tx, func(rows *sql.Rows) (Record, error) {
 		r := Record{Values: map[string]any{}, raw: map[string]any{}}
 		vals := make([]any, len(o.Fields))
@@ -66,9 +65,7 @@ func selectRecords(ctx context.Context, tx *sql.Tx, o *Object, src source, tail 
 		for i, f := range o.Fields {
 			r.raw[f.ID], r.Values[f.ID] = vals[i], f.decode(vals[i])
 		}
-		if hasTitle {
-			r.Title, _ = r.raw[title.ID].(string)
-		}
+		r.Title = o.titleOf(r.raw)
 		if action != nil {
 			r.Action = *action
 		}
@@ -77,7 +74,11 @@ func selectRecords(ctx context.Context, tx *sql.Tx, o *Object, src source, tail 
 			if err := json.Unmarshal([]byte(*changes), &m); err != nil {
 				return r, err
 			}
-			r.Changed = slices.Sorted(maps.Keys(m))
+			for _, id := range slices.Sorted(maps.Keys(m)) {
+				if _, ok := o.field(id); ok {
+					r.Changed = append(r.Changed, id)
+				}
+			}
 		}
 		return r, nil
 	}, "SELECT "+cols+" FROM "+src.sql+" "+tail, src.with(args...)...)
@@ -112,16 +113,19 @@ func loadRefTitles(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf
 		if f.Type != TypeRelation {
 			continue
 		}
+		ids := idsOf(f)
+		if len(ids) == 0 {
+			continue
+		}
 		target, err := sc.object(f.Options.TargetObjectID)
-		if err != nil {
-			return nil, err
+		if err != nil { // 参照先のテーブルを見る権限がない
+			for _, id := range ids {
+				refs[id] = "(閲覧権限がありません)"
+			}
+			continue
 		}
 		title, ok := target.titleField()
 		if !ok {
-			continue
-		}
-		ids := idsOf(f)
-		if len(ids) == 0 {
 			continue
 		}
 		b, _ := json.Marshal(ids)
@@ -138,7 +142,13 @@ func loadRefTitles(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf
 	return refs, nil
 }
 
+// readObject は、a に見える範囲に絞った定義で fn を実行する。
 func (s *Service) readObject(ctx context.Context, a Actor, appID, objectID string, fn func(*sql.Tx, *Schema, *Object) error) error {
+	return s.readFull(ctx, a, appID, objectID, func(tx *sql.Tx, sc *Schema, o *Object) error { return fn(tx, sc.visible(), o.visible()) })
+}
+
+// readFull は、見えない項目も含む定義で fn を実行する。結果から見えない内容を取り除くのは fn の責任。
+func (s *Service) readFull(ctx context.Context, a Actor, appID, objectID string, fn func(*sql.Tx, *Schema, *Object) error) error {
 	if err := a.require(ActionRecordRead, appID); err != nil {
 		return err
 	}
@@ -151,12 +161,22 @@ func (s *Service) readObject(ctx context.Context, a Actor, appID, objectID strin
 		if err != nil {
 			return err
 		}
-		o, err := sc.object(objectID)
+		o, err := sc.objectFor(a, appID, objectID)
 		if err != nil {
 			return err
 		}
 		return fn(tx, sc, o)
 	})
+}
+
+// objectFor は a から見た印を付けたうえでテーブルを返す。見えないテーブルは、ないものとして扱う。
+func (sc *Schema) objectFor(a Actor, appID, objectID string) (*Object, error) {
+	sc.restrict(a, appID)
+	o, err := sc.object(objectID)
+	if err == nil && o.hidden {
+		return nil, notFound("テーブル")
+	}
+	return o, err
 }
 
 func (s *Service) ListRecords(ctx context.Context, a Actor, appID, objectID string, q RecordQuery) (page RecordPage, err error) {
@@ -238,6 +258,7 @@ func logChange(ctx context.Context, tx *sql.Tx, a Actor, o *Object, recordID, ac
 const originUI = "ui"
 
 // writeRecords は定義の読み込み・検証・更新・変更ログ・イベント登録を1トランザクションで行う。
+// fn に渡す定義には見えない項目も含む。検証や変更ログには全項目が要るため。
 func (s *Service) writeRecords(ctx context.Context, a Actor, action, appID, objectID string, fn func(*sql.Tx, *Schema, *Object) error) error {
 	if err := a.require(action, appID); err != nil {
 		return err
@@ -251,8 +272,11 @@ func (s *Service) writeRecords(ctx context.Context, a Actor, action, appID, obje
 		if err != nil {
 			return err
 		}
-		o, err := sc.object(objectID)
+		o, err := sc.objectFor(a, appID, objectID)
 		if err != nil {
+			return err
+		}
+		if err := a.requireIn(action, appID, objectID); err != nil {
 			return err
 		}
 		return fn(tx, sc, o)
@@ -268,7 +292,7 @@ func (s *Service) writeRecords(ctx context.Context, a Actor, action, appID, obje
 func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf sources, a Actor, recordID string, in map[string]any, creating bool) (map[string]any, error) {
 	out, bad := map[string]any{}, map[string]string{}
 	for id := range in {
-		if _, ok := o.field(id); !ok {
+		if f, ok := o.field(id); !ok || f.hidden {
 			return nil, invalid("不明なフィールドです: %s", id)
 		}
 	}
@@ -278,6 +302,10 @@ func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *O
 			if given {
 				bad[f.ID] = "数式の項目には入力できません"
 			}
+			continue
+		}
+		if given && f.ReadOnly {
+			bad[f.ID] = "この項目を編集する権限がありません"
 			continue
 		}
 		if !given {
@@ -294,6 +322,9 @@ func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *O
 		if enc == nil {
 			if f.Required {
 				bad[f.ID] = "必須項目です"
+				if f.ReadOnly {
+					bad[f.ID] = "必須項目ですが、入力する権限がありません。アプリの管理者に確認してください"
+				}
 			}
 			out[f.ID] = nil
 			continue
@@ -338,7 +369,7 @@ func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *O
 		}
 		out[f.ID] = enc
 	}
-	if err := invalidFields(bad); err != nil {
+	if err := o.invalidFields(bad); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -348,7 +379,8 @@ func everyField(string) bool { return true }
 
 // overlaid は raw に変更 enc を重ねたもの。
 func overlaid(raw, enc map[string]any) map[string]any {
-	out := maps.Clone(raw)
+	out := map[string]any{}
+	maps.Copy(out, raw)
 	maps.Copy(out, enc)
 	return out
 }
@@ -382,7 +414,7 @@ func (s *Service) CreateRecord(ctx context.Context, a Actor, appID, objectID str
 		if err := logChange(ctx, tx, a, o, id, actionCreate, originUI, changes); err != nil {
 			return err
 		}
-		return enqueueAssignments(ctx, tx, a, appID, o, id, enc, nil)
+		return s.enqueueAssignments(ctx, tx, a, appID, o, id, enc, nil)
 	})
 }
 
@@ -425,7 +457,7 @@ func (s *Service) UpdateRecord(ctx context.Context, a Actor, appID, objectID, id
 		if err := logChange(ctx, tx, a, o, id, actionUpdate, originUI, changes); err != nil {
 			return err
 		}
-		return enqueueAssignments(ctx, tx, a, appID, o, id, enc, cur.raw)
+		return s.enqueueAssignments(ctx, tx, a, appID, o, id, enc, cur.raw)
 	})
 }
 
@@ -468,11 +500,19 @@ func checkUnreferenced(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, s
 				return err
 			}
 			if n > 0 {
-				return fail(CodeConflict, "「%s」の%d件のレコードから参照されているため削除できません", other.Label, n)
+				return fail(CodeConflict, "%sの%d件のレコードから参照されているため削除できません", other.publicName(), n)
 			}
 		}
 	}
 	return nil
+}
+
+// publicName は、操作している人に見せてよいテーブル名。
+func (o *Object) publicName() string {
+	if o.hidden {
+		return "閲覧権限のないテーブル"
+	}
+	return "「" + o.Label + "」"
 }
 
 type Change struct {
@@ -482,11 +522,13 @@ type Change struct {
 	ActorID   string          `json:"actorId"`
 	Branch    string          `json:"branch,omitempty"` // データブランチの反映による変更なら、その名前
 	CreatedAt string          `json:"createdAt"`
+
+	hidden bool // 見えない項目だけの変更
 }
 
-// History は新しい順に最大200件の変更履歴を返す。削除済みのフィールドの値は含めない。
+// History は新しい順に最大200件の変更履歴を返す。削除済みのフィールドと、見る権限のないフィールドの値は含めない。
 func (s *Service) History(ctx context.Context, a Actor, appID, objectID, recordID string) (out []Change, err error) {
-	err = s.readObject(ctx, a, appID, objectID, func(tx *sql.Tx, _ *Schema, o *Object) error {
+	err = s.readFull(ctx, a, appID, objectID, func(tx *sql.Tx, _ *Schema, o *Object) error {
 		former, err := loadFormerFields(ctx, tx)
 		if err != nil {
 			return err
@@ -501,19 +543,22 @@ func (s *Service) History(ctx context.Context, a Actor, appID, objectID, recordI
 				return
 			}
 			for id, change := range m {
-				if _, ok := o.field(id); !ok {
+				if f, ok := o.field(id); !ok || f.hidden {
 					delete(m, id)
+					c.hidden = c.hidden || f.hidden
 				} else if f, ok := former.at(id, c.Seq); ok {
 					if m[id], err = f.formerChange(change); err != nil {
 						return
 					}
 				}
 			}
+			c.hidden = c.hidden && len(m) == 0 && c.Action == actionUpdate
 			c.Changes, err = json.Marshal(m)
 			return
 		}, `SELECT seq, action_type, changes, actor_id, created_at,
 				coalesce((SELECT name FROM data_branches b WHERE source = 'branch:' || b.id), '') FROM record_changes
 			WHERE table_id = ? AND record_id = ? ORDER BY seq DESC LIMIT 200`, o.ID, recordID)
+		out = slices.DeleteFunc(out, func(c Change) bool { return c.hidden })
 		return err
 	})
 	return

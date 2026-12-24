@@ -69,7 +69,7 @@ func (s *Service) ListMyTasks(ctx context.Context, a Actor) (out []Task, err err
 
 // ListRecordTasks はレコードに紐づくタスクを返す。レコードを読める人なら見られる。
 func (s *Service) ListRecordTasks(ctx context.Context, a Actor, appID, objectID, recordID string) (out []Task, err error) {
-	if err := a.require(ActionRecordRead, appID); err != nil {
+	if err := a.requireIn(ActionRecordRead, appID, objectID); err != nil {
 		return nil, err
 	}
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {

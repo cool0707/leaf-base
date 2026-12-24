@@ -32,7 +32,7 @@ export function SchemaEditor({ appId, object, schema, reload }: { appId: string;
           <Labeled label="見出しの項目"><select value={titleFieldId} onChange={e => setTitle(e.target.value)}><option value="">自動(最初の文字列)</option>{object.fields.filter(f => f.type === 'text').map(f => <option key={f.id} value={f.id}>{f.label}</option>)}</select></Labeled>
         </div>
       </Form>
-      <div className="row between"><h2>項目</h2><button className="primary" onClick={() => setEditing('new')}>+ 項目を追加</button></div>
+      <div className="row between"><h2>項目</h2><span className="row">{!isDev(appId) && <button onClick={() => go(`/apps/${appId}/${object.id}/access`)}>権限を設定</button>}<button className="primary" onClick={() => setEditing('new')}>+ 項目を追加</button></span></div>
       <table className="plain"><thead><tr><th>項目名</th><th>型</th><th>設定</th><th /></tr></thead>
         <tbody>{object.fields.map((f, i) => <tr key={f.id}><td>{f.label}</td>
           <td>{typeLabels[f.type]}{f.type === 'relation' && `: ${schema.objects.find(o => o.id === f.options.targetObjectId)?.label}`}</td>

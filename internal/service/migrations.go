@@ -149,6 +149,18 @@ INSERT INTO settings_new SELECT * FROM settings;
 DROP TABLE settings;
 ALTER TABLE settings_new RENAME TO settings;
 INSERT INTO settings VALUES ('org_levels', '[{"id":"l1","name":"局"},{"id":"l2","name":"部"},{"id":"l3","name":"課"}]', NULL, '');
+`, `
+-- テーブル・項目ごとの権限。field_id が空ならテーブル全体。行がなければ制限なし、あれば grants に挙げたロールだけが使える。
+-- アプリのDBに置くと、復元したときに権限まで古い状態に戻ってしまうため、ここに持つ。
+CREATE TABLE access_rules (
+  app_id TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  field_id TEXT NOT NULL,
+  grants TEXT NOT NULL CHECK (json_valid(grants)),
+  updated_by TEXT NOT NULL REFERENCES users(id),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (app_id, object_id, field_id)
+) STRICT;
 `}
 
 var appMigrations = []string{`

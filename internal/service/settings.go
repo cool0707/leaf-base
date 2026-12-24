@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -272,7 +273,10 @@ func (o *Object) conditions() (out conditions, err error) {
 		}
 		why := r.Message
 		if why == "" {
-			why = "条件を満たしていません: " + showFormula(r.Formula, o.label)
+			why = "条件を満たしていません"
+			if !o.usesHidden(r.Formula) {
+				why += ": " + showFormula(r.Formula, o.label)
+			}
 		}
 		out = append(out, condition{f, p, why})
 	}
@@ -306,12 +310,17 @@ func (o *Object) checkConditions(raw map[string]any, touched func(id string) boo
 	if err != nil {
 		return err
 	}
-	return invalidFields(cs.check(raw, touched))
+	return o.invalidFields(cs.check(raw, touched))
 }
 
-func invalidFields(bad map[string]string) error {
+// invalidFields は項目ごとの理由をまとめる。見えない項目の理由は、項目名も中身も出さずに伝える。
+func (o *Object) invalidFields(bad map[string]string) error {
 	if len(bad) == 0 {
 		return nil
+	}
+	maps.DeleteFunc(bad, func(id, _ string) bool { f, _ := o.field(id); return f.hidden })
+	if len(bad) == 0 {
+		return invalid("閲覧権限のない項目が必須か、入力規則に合わないため、保存できません。アプリの管理者に確認してください")
 	}
 	return &Error{Code: CodeInvalid, Message: "入力内容を確認してください", Fields: bad}
 }

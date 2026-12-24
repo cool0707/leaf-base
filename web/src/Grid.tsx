@@ -14,7 +14,7 @@ interface Props {
 }
 
 export function Grid({ app, object, schema, recordId, reloadSchema, branch, onChanged }: Props) {
-  const editable = branch ? app.canDraft && branch.status === 'draft' : app.canWrite
+  const editable = !object.readOnly && (branch ? app.canDraft && branch.status === 'draft' : app.canWrite)
   const [viewId, setViewId] = useState('')
   const [filters, setFilters] = useState<Filter[]>([])
   const [sort, setSort] = useState<Sort[]>([])
@@ -111,7 +111,7 @@ export function Grid({ app, object, schema, recordId, reloadSchema, branch, onCh
 }
 
 function Cell({ appId, field, rec, refs, editable, save }: { appId: string; field: Field; rec: Rec; refs: Record<string, string>; editable: boolean; save: (v: Value) => Promise<boolean> }) {
-  const computed = field.type === 'formula'
+  const computed = field.type === 'formula' || !!field.readOnly
   const [draft, setDraft] = useState<{ value: Value }>()
   const td = useRef<HTMLTableCellElement>(null)
   const busy = useRef(false)
@@ -145,7 +145,7 @@ function Cell({ appId, field, rec, refs, editable, save }: { appId: string; fiel
     if (e.key === 'Enter' || e.key === 'F2' || (e.key === ' ' && field.type === 'boolean')) { e.preventDefault(); begin() }
   }
   return (
-    <td ref={td} tabIndex={0} className={`cell ${computed ? 'computed' : ''} ${isNumeric(asValue(field).type) ? 'num' : ''} ${draft ? 'editing' : ''} ${rec.changed?.includes(field.id) ? 'changed' : ''}`} onKeyDown={onKey}
+    <td ref={td} tabIndex={0} aria-readonly={computed || undefined} className={`cell ${computed ? 'computed' : ''} ${isNumeric(asValue(field).type) ? 'num' : ''} ${draft ? 'editing' : ''} ${rec.changed?.includes(field.id) ? 'changed' : ''}`} onKeyDown={onKey}
       onDoubleClick={field.type === 'boolean' ? undefined : begin} onClick={field.type === 'boolean' ? begin : undefined}
       onBlur={e => { if (draft && !e.currentTarget.contains(e.relatedTarget)) void commit(false) }}>
       {draft ? <div className="editor"><FieldInput autoFocus appId={appId} field={field} value={draft.value} refs={refs} onChange={v => setDraft({ value: v })} /></div>

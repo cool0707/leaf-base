@@ -411,7 +411,18 @@ func (s *Service) DeleteBranchRecord(ctx context.Context, a Actor, appID, object
 
 // RevertBranchRecord はレコードへの変更を取り消し、本番の内容に戻す。
 func (s *Service) RevertBranchRecord(ctx context.Context, a Actor, appID, objectID, branchID, id string) error {
-	return s.editBranch(ctx, a, appID, objectID, branchID, func(tx *sql.Tx, _ *Schema, _ *Object, b Branch) error {
+	return s.editBranch(ctx, a, appID, objectID, branchID, func(tx *sql.Tx, _ *Schema, o *Object, b Branch) error {
+		sets, err := loadChangesets(ctx, tx, b.ID, id)
+		if err != nil {
+			return err
+		}
+		for _, c := range sets {
+			for id := range c.changes {
+				if f, _ := o.field(id); c.action == actionUpdate && (f.hidden || f.ReadOnly) {
+					return fail(CodeForbidden, "編集する権限のない項目の変更が含まれているため、取り消せません")
+				}
+			}
+		}
 		return (&changeset{recordID: id}).remove(ctx, tx, b)
 	})
 }
@@ -428,8 +439,11 @@ type BulkEdit struct {
 func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, branchID string, in BulkEdit) (changed int, err error) {
 	err = s.editBranch(ctx, a, appID, objectID, branchID, func(tx *sql.Tx, sc *Schema, o *Object, b Branch) error {
 		f, ok := o.field(in.FieldID)
-		if !ok {
+		if !ok || f.hidden {
 			return notFound("フィールド")
+		}
+		if f.ReadOnly {
+			return fail(CodeForbidden, "この項目を編集する権限がありません")
 		}
 		if f.Unique {
 			return invalid("重複禁止の項目は一括で変更できません")
@@ -441,12 +455,13 @@ func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, 
 		if err != nil {
 			return err
 		}
+		shown := o.visible()
 		srcOf := branchSources(o, b.ID, false)
 		next, err := s.bulkFunc(ctx, tx, sc, o, srcOf, a, f, in)
 		if err != nil {
 			return err
 		}
-		where, args, err := buildWhere(o, a, in.Filters, in.Search)
+		where, args, err := buildWhere(shown, a, in.Filters, in.Search)
 		if err != nil {
 			return err
 		}
@@ -472,6 +487,7 @@ func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, 
 			return err
 		}
 		for _, r := range targets {
+			r.Title = shown.titleOf(r.raw)
 			v, err := next(r.raw[f.ID])
 			if err != nil {
 				return invalid("「%s」: %s", r.Title, err.Error())
@@ -483,6 +499,9 @@ func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, 
 				return invalid("「%s」: %s", r.Title, why)
 			}
 			for id, why := range rules.check(overlaid(r.raw, map[string]any{f.ID: v}), func(id string) bool { return id == f.ID }) {
+				if x, _ := o.field(id); x.hidden {
+					return invalid("「%s」: 閲覧権限のない項目の入力規則に合いません", r.Title)
+				}
 				return invalid("「%s」の「%s」: %s", r.Title, o.label(id), why)
 			}
 			c := byID[r.ID]
@@ -590,6 +609,8 @@ type DiffEntry struct {
 	Conflict string     `json:"conflict,omitempty"`
 	Problem  string     `json:"problem,omitempty"`
 	Cells    []DiffCell `json:"cells"`
+	Hidden   bool       `json:"hidden,omitempty"` // 見る権限のない項目の変更も含む
+	Locked   bool       `json:"locked,omitempty"` // 権限のない項目が競合していて、解消できない
 
 	set  *changeset
 	main *Record
@@ -605,8 +626,51 @@ type Diff struct {
 	Total     int               `json:"total"`
 	Conflicts int               `json:"conflicts"`
 	Problems  int               `json:"problems"`
+	Hidden    int               `json:"hidden"` // 見る権限のない項目の変更を含む件数。あれば承認できない
 	Entries   []*DiffEntry      `json:"entries"`
 	Refs      map[string]string `json:"refs"`
+}
+
+// redact は、見る権限のない内容を比較の結果から取り除く。o は印の付いた元の定義。
+func (d *Diff) redact(o *Object) {
+	shown := o.visible()
+	for _, e := range d.Entries {
+		for id := range e.set.changes {
+			f, _ := o.field(id)
+			e.Hidden = e.Hidden || f.hidden
+		}
+		why := ""
+		e.Cells = slices.DeleteFunc(e.Cells, func(c DiffCell) bool {
+			f, _ := o.field(c.FieldID)
+			if c.Conflict && (f.hidden || f.ReadOnly && d.Branch.Status == statusDraft) {
+				e.Locked, why = true, "編集する権限のない項目が競合しているため、解消できません"
+			}
+			if f.hidden && c.Problem != "" && why == "" {
+				why = "閲覧権限のない項目に、反映できない理由があります"
+			}
+			return f.hidden
+		})
+		if e.Problem == "" {
+			e.Problem = why
+		}
+		if e.Hidden {
+			d.Hidden++
+		}
+		e.Title = e.titleIn(shown)
+	}
+}
+
+// titleIn はレコードの見出し。ブランチで見出しを変えていれば、変えた後のもの。
+func (e *DiffEntry) titleIn(o *Object) string {
+	f, _ := o.titleField()
+	if cell, ok := e.set.changes[f.ID]; ok && e.Action != actionDelete {
+		title, _ := cell.New.(string)
+		return title
+	}
+	if e.main == nil {
+		return ""
+	}
+	return o.titleOf(e.main.raw)
 }
 
 func jsonOf(v any) string {
@@ -684,11 +748,10 @@ func computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branc
 	if err != nil {
 		return nil, err
 	}
-	titleField, hasTitle := o.titleField()
 	for _, c := range sets {
 		e := &DiffEntry{RecordID: c.recordID, Action: c.action, Cells: []DiffCell{}, set: c}
 		if m, ok := main[c.recordID]; ok {
-			e.main, e.Title = &m, m.Title
+			e.main = &m
 		}
 		for _, f := range o.Fields {
 			var now any
@@ -730,11 +793,7 @@ func computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branc
 				e.Cells = append(e.Cells, dc)
 			}
 		}
-		if hasTitle && c.action != actionDelete {
-			if cell, ok := c.changes[titleField.ID]; ok {
-				e.Title, _ = cell.New.(string)
-			}
-		}
+		e.Title = e.titleIn(o)
 		d.Entries = append(d.Entries, e)
 	}
 	if b.isOpen() {
@@ -872,7 +931,7 @@ func validateBranch(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Br
 				return err
 			}
 			for _, id := range used {
-				deleted[id].Problem = "「" + other.Label + "」のレコードから参照されています"
+				deleted[id].Problem = other.publicName() + "のレコードから参照されています"
 			}
 		}
 	}
@@ -884,14 +943,17 @@ func (s *Service) BranchDiff(ctx context.Context, a Actor, appID, objectID, bran
 	if limit < 1 || limit > maxPageSize {
 		limit = 100
 	}
-	err = s.readObject(ctx, a, appID, objectID, func(tx *sql.Tx, sc *Schema, o *Object) error {
+	err = s.readFull(ctx, a, appID, objectID, func(tx *sql.Tx, sc *Schema, o *Object) error {
 		b, err := loadBranch(ctx, tx, o, branchID)
 		if err != nil {
 			return err
 		}
+		// 件数や競合は、見えない項目も含めて数える。そうしないと、反映できない理由が分からなくなる
 		if d, err = computeDiff(ctx, tx, sc, o, b); err != nil {
 			return err
 		}
+		d.redact(o)
+		sc, o = sc.visible(), o.visible()
 		rank := func(e *DiffEntry) int {
 			switch {
 			case e.Conflict != "":
@@ -946,13 +1008,14 @@ func (s *Service) ResolveBranch(ctx context.Context, a Actor, appID, objectID, b
 		if need == "" {
 			return fail(CodeConflict, "ブランチ「%s」は完了しています", b.Name)
 		}
-		if err := a.require(need, appID); err != nil {
+		if err := a.requireIn(need, appID, o.ID); err != nil {
 			return err
 		}
 		d, err := computeDiff(ctx, tx, sc, o, b)
 		if err != nil {
 			return err
 		}
+		d.redact(o)
 		if seq > d.Seq {
 			return invalid("比較の位置が正しくありません")
 		}
@@ -962,6 +1025,9 @@ func (s *Service) ResolveBranch(ctx context.Context, a Actor, appID, objectID, b
 				continue // 既に解消されている
 			}
 			e := d.Entries[i]
+			if e.Locked {
+				return fail(CodeForbidden, "「%s」で、編集する権限のない項目が競合しています。編集できる人が解消してください", e.Title)
+			}
 			if seq < e.set.baseSeq {
 				return fail(CodeConflict, "本番の内容が変わっています。再読み込みしてください")
 			}
@@ -1028,12 +1094,12 @@ func (s *Service) SetBranchStatus(ctx context.Context, a Actor, appID, objectID,
 		if err := checkVersion(b, version); err != nil {
 			return err
 		}
-		canMerge := a.Can(ActionBranchMerge, appID)
-		note := eventPayload{ActorID: a.ID, Body: o.Label + " " + b.Name, LinkURL: branchLink(appID, o, b)}
+		canMerge := a.canIn(ActionBranchMerge, appID, o.ID)
+		note := eventPayload{ActorID: a.ID, ObjectID: o.ID, Body: o.Label + " " + b.Name, LinkURL: branchLink(appID, o, b)}
 		event := ""
 		switch {
 		case status == statusInReview && b.Status == statusDraft:
-			if err := a.require(ActionBranchWrite, appID); err != nil {
+			if err := a.requireIn(ActionBranchWrite, appID, o.ID); err != nil {
 				return err
 			}
 			if b.Creates+b.Updates+b.Deletes == 0 {
@@ -1042,7 +1108,7 @@ func (s *Service) SetBranchStatus(ctx context.Context, a Actor, appID, objectID,
 			event, note.ApproversOf, note.Title = eventBranchSubmitted, appID, a.Name+"さんがレビューを依頼しました"
 		case status == statusDraft && b.Status == statusInReview:
 			if !canMerge {
-				if err := a.require(ActionBranchWrite, appID); err != nil {
+				if err := a.requireIn(ActionBranchWrite, appID, o.ID); err != nil {
 					return err
 				}
 			}
@@ -1050,7 +1116,7 @@ func (s *Service) SetBranchStatus(ctx context.Context, a Actor, appID, objectID,
 				event, note.RecipientID, note.Title = eventBranchReturned, b.CreatedBy, a.Name+"さんがブランチを下書きに戻しました"
 			}
 		case status == statusDiscarded && b.isOpen():
-			if !canMerge && (b.CreatedBy != a.ID || !a.Can(ActionBranchWrite, appID)) {
+			if !canMerge && (b.CreatedBy != a.ID || !a.canIn(ActionBranchWrite, appID, o.ID)) {
 				return fail(CodeForbidden, "破棄できるのは作成者と承認者だけです")
 			}
 			return closeBranch(ctx, tx, a, b, status)
@@ -1097,10 +1163,13 @@ func (s *Service) MergeBranch(ctx context.Context, a Actor, appID, objectID, bra
 		if d.Problems > 0 {
 			return fail(CodeConflict, "本番に反映できない変更が%d件あります。内容を確認してください", d.Problems)
 		}
+		if d.redact(o); d.Hidden > 0 {
+			return fail(CodeForbidden, "閲覧権限のない項目の変更が%d件に含まれているため、反映できません。すべての項目を見られる人が反映してください", d.Hidden)
+		}
 		if err := applyDiff(ctx, tx, a, o, b, d.Entries); err != nil {
 			return err
 		}
-		if err := enqueueMerged(ctx, tx, a, appID, o, b, d.Entries); err != nil {
+		if err := s.enqueueMerged(ctx, tx, a, appID, o, b, d.Entries); err != nil {
 			return err
 		}
 		return closeBranch(ctx, tx, a, b, statusMerged)
@@ -1189,7 +1258,7 @@ func applyDiff(ctx context.Context, tx *sql.Tx, a Actor, o *Object, b Branch, en
 }
 
 // enqueueMerged は反映の通知を登録する。担当者への通知は、一括変更で大量に届かないよう1人1項目につき1通にまとめる。
-func enqueueMerged(ctx context.Context, tx *sql.Tx, a Actor, appID string, o *Object, b Branch, entries []*DiffEntry) error {
+func (s *Service) enqueueMerged(ctx context.Context, tx *sql.Tx, a Actor, appID string, o *Object, b Branch, entries []*DiffEntry) error {
 	for _, f := range o.Fields {
 		if f.Type != TypeUser || !f.Options.Notify {
 			continue
@@ -1202,6 +1271,16 @@ func enqueueMerged(ctx context.Context, tx *sql.Tx, a Actor, appID string, o *Ob
 			}
 		}
 		for to, n := range counts {
+			seen, err := s.seenBy(ctx, to, appID, o)
+			if err != nil {
+				return err
+			}
+			if seen == nil {
+				continue
+			}
+			if _, ok := seen.field(f.ID); !ok {
+				continue
+			}
 			if err := enqueue(ctx, tx, eventRecordAssigned, eventPayload{RecipientID: to,
 				Title: fmt.Sprintf("%d件のレコードであなたが「%s」に設定されました", n, f.Label),
 				Body:  o.Label + " " + b.Name, LinkURL: branchLink(appID, o, b)}); err != nil {

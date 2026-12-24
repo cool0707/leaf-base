@@ -323,6 +323,16 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth, serve
 		}
 		return nil, svc.ReorderFields(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), in)
 	})
+	on("GET /api/apps/{app}/access", func(r *http.Request, a service.Actor) (any, error) {
+		return svc.Access(r.Context(), a, r.PathValue("app"))
+	})
+	on("PUT "+object+"/access", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[[]service.AccessRule](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.SaveAccess(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), in)
+	})
 	saveView := func(r *http.Request, a service.Actor) (any, error) {
 		in, err := body[struct {
 			Name   string

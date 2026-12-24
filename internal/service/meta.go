@@ -68,7 +68,9 @@ type Field struct {
 	Required bool         `json:"required"`
 	Unique   bool         `json:"unique"`
 	Options  FieldOptions `json:"options"`
+	ReadOnly bool         `json:"readOnly,omitempty"` // 見ている人が編集できない(restrict が付ける)
 
+	hidden             bool // 見ている人には見えない
 	objectID, physical string
 }
 
@@ -106,7 +108,9 @@ type Object struct {
 	TitleFieldID string  `json:"titleFieldId"` // 空なら最初の文字列フィールド
 	Fields       []Field `json:"fields"`
 	Views        []View  `json:"views"`
+	ReadOnly     bool    `json:"readOnly,omitempty"` // 見ている人が編集できない(restrict が付ける)
 
+	hidden   bool
 	physical string
 }
 
@@ -129,6 +133,15 @@ func (o *Object) titleField() (Field, bool) {
 		return Field{}, false
 	}
 	return o.Fields[i], true
+}
+
+func (o *Object) titleOf(raw map[string]any) string {
+	f, ok := o.titleField()
+	if !ok {
+		return ""
+	}
+	s, _ := raw[f.ID].(string)
+	return s
 }
 
 type Schema struct {
@@ -202,7 +215,15 @@ func (s *Service) Schema(ctx context.Context, a Actor, appID string) (out *Schem
 	if err != nil {
 		return nil, err
 	}
-	err = db.Read(ctx, func(tx *sql.Tx) error { out, err = loadSchema(ctx, tx); return err })
+	err = db.Read(ctx, func(tx *sql.Tx) error {
+		sc, err := loadSchema(ctx, tx)
+		if err != nil {
+			return err
+		}
+		sc.restrict(a, appID)
+		out = sc.visible()
+		return nil
+	})
 	return
 }
 

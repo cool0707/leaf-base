@@ -29,27 +29,32 @@ const (
 type eventPayload struct {
 	RecipientID string `json:"recipientId,omitempty"`
 	ApproversOf string `json:"approversOf,omitempty"`
-	ActorID     string `json:"actorId,omitempty"` // 承認者全員に送るとき、本人を除くために使う
+	ObjectID    string `json:"objectId,omitempty"` // 承認の対象のテーブル
+	ActorID     string `json:"actorId,omitempty"`  // 承認者全員に送るとき、本人を除くために使う
 	Title       string `json:"title"`
 	Body        string `json:"body"`
 	LinkURL     string `json:"linkUrl"`
 }
 
 // enqueueAssignments は、通知設定のあるユーザー型フィールドに新しく設定された人へのイベントを登録する。
-func enqueueAssignments(ctx context.Context, tx *sql.Tx, a Actor, appID string, o *Object, recordID string, now, before map[string]any) error {
+// 本文には、受け取る人に見える内容だけを入れる。
+func (s *Service) enqueueAssignments(ctx context.Context, tx *sql.Tx, a Actor, appID string, o *Object, recordID string, now, before map[string]any) error {
 	for _, f := range o.Fields {
 		to, _ := now[f.ID].(string)
 		if f.Type != TypeUser || !f.Options.Notify || to == "" || to == a.ID || before[f.ID] == to {
 			continue
 		}
-		title := ""
-		if tf, ok := o.titleField(); ok {
-			if v, ok := now[tf.ID]; ok {
-				title, _ = v.(string)
-			} else {
-				title, _ = before[tf.ID].(string)
-			}
+		seen, err := s.seenBy(ctx, to, appID, o)
+		if err != nil {
+			return err
 		}
+		if seen == nil {
+			continue
+		}
+		if _, ok := seen.field(f.ID); !ok { // 見えない項目のことは知らせない
+			continue
+		}
+		title := seen.titleOf(overlaid(before, now))
 		if err := enqueue(ctx, tx, eventRecordAssigned, eventPayload{RecipientID: to,
 			Title:   fmt.Sprintf("%sさんがあなたを「%s」に設定しました", a.Name, f.Label),
 			Body:    o.Label + " " + title,
@@ -70,12 +75,26 @@ func enqueue(ctx context.Context, tx *sql.Tx, event string, p eventPayload) erro
 	return err
 }
 
-// approvers はブランチを承認できる有効なユーザー。
-func approvers(ctx context.Context, tx *sql.Tx, appID, except string) ([]string, error) {
-	return stringList(ctx, tx, `SELECT DISTINCT u.id FROM users u JOIN user_roles r ON r.user_id = u.id
+// approvers は objectID のブランチを承認できる有効なユーザー。
+func approvers(ctx context.Context, tx *sql.Tx, appID, objectID, except string) ([]string, error) {
+	ids, err := stringList(ctx, tx, `SELECT DISTINCT u.id FROM users u JOIN user_roles r ON r.user_id = u.id
 		JOIN permissions p ON p.role_id = r.role_id
 		WHERE u.status = 'active' AND u.id <> ? AND p.app_id IN ('*', ?) AND p.action IN (?,?,?)`,
 		except, appID, ActionSystemAdmin, ActionAppManage, ActionBranchMerge)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, id := range ids {
+		a, err := loadActor(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if a.canIn(ActionBranchMerge, appID, objectID) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 // Wake は outbox に新しいイベントがあるかもしれないことをワーカーに知らせる。
@@ -177,7 +196,7 @@ func (s *Service) applyEvent(ctx context.Context, e outboxEvent) error {
 			}
 			to := []string{p.RecipientID}
 			if p.ApproversOf != "" {
-				if to, err = approvers(ctx, tx, p.ApproversOf, p.ActorID); err != nil {
+				if to, err = approvers(ctx, tx, p.ApproversOf, p.ObjectID, p.ActorID); err != nil {
 					return err
 				}
 			}

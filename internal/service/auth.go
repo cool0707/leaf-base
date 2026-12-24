@@ -46,12 +46,14 @@ type Permission struct {
 	Action string `json:"action"`
 }
 
-// Actor は操作の主体。
+// Actor は操作の主体。loadActor で作る。
 type Actor struct {
 	ID    string       `json:"id"`
 	Email string       `json:"email"`
 	Name  string       `json:"displayName"`
 	Perms []Permission `json:"permissions"`
+
+	limits map[accessKey]access // 個別に設定されたテーブル・項目で許される範囲
 }
 
 func (a Actor) IsAdmin() bool { return a.Can(ActionSystemAdmin, "*") }
@@ -263,17 +265,16 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 // Authenticate はセッショントークンから操作主体を得る。権限変更は次のリクエストから効く。
 func (s *Service) Authenticate(ctx context.Context, token string) (a Actor, err error) {
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT u.id, u.email, u.display_name FROM sessions s JOIN users u ON u.id = s.user_id
-			WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'`, tokenHash(token), store.Now()).
-			Scan(&a.ID, &a.Email, &a.Name)
+		var id string
+		err := tx.QueryRowContext(ctx, `SELECT u.id FROM sessions s JOIN users u ON u.id = s.user_id
+			WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'`, tokenHash(token), store.Now()).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fail(CodeUnauthorized, "ログインしてください")
 		}
 		if err != nil {
 			return err
 		}
-		a.Perms, err = collect(ctx, tx, scanPermission, `SELECT DISTINCT p.app_id, p.action FROM user_roles r
-			JOIN permissions p ON p.role_id = r.role_id WHERE r.user_id = ?`, a.ID)
+		a, err = loadActor(ctx, tx, id)
 		return err
 	})
 	return

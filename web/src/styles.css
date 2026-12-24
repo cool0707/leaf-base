@@ -85,3 +85,11 @@ input[type=radio] { accent-color: var(--accent) } .choices { border: 0; padding:
 .grid td.computed .view { color: var(--muted) } .code, .formula textarea, code { font-family: ui-monospace, Consolas, "BIZ UDGothic", monospace }
 .formula .inserts { display: flex; flex-wrap: wrap; gap: 4px; max-height: 96px; overflow: auto } .formula .inserts button { font-size: 12px; padding: 2px 8px } .formula details table { font-size: 12px } .formula details th { white-space: normal; width: 34%; vertical-align: top } .formula .preview { background: var(--side); border-radius: 6px; padding: 6px 10px }
 .modal details > summary { cursor: pointer; font-weight: 600; font-size: 13px } .modal details > .stack { margin-top: 10px } .modal .row > .field { min-width: 0 }
+
+.access .notes { margin: 0 0 16px; padding-left: 1.2em; }
+.access .wide { overflow-x: auto; }
+.access th small, .access td small { display: block; font-weight: normal; }
+.access td, .access thead th { white-space: nowrap; }
+.access tbody th { text-align: left; font-weight: normal; min-width: 14em; }
+.access .whole th { font-weight: bold; }
+.access select.none { color: var(--muted); }
