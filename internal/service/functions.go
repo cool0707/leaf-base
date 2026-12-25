@@ -778,7 +778,21 @@ func init() { // compiler から functions を参照するため、初期化の�
 				return validTime(time.Date(n[0], time.Month(n[1]), n[2], 0, 0, 0, 0, time.UTC))
 			}}, needAll(args, kindNumber)
 		}},
-		"YEAR":    datePart(false, time.Time.Year),
+		"YEAR": datePart(false, time.Time.Year),
+		"FISCALYEAR": {1, 2, func(args []expr) (expr, error) { // 始まりの月を省くと4月
+			first := append(args, number(big.NewRat(4, 1)))[1]
+			return timeExpr(kindNumber, asDate(args[0]), func(env *calcEnv, t time.Time) (any, error) {
+				n, err := intOf(env, first)
+				if err != nil || n < 1 || n > 12 {
+					return nil, cmp.Or(err, errCalc)
+				}
+				y := t.Year()
+				if int(t.Month()) < n {
+					y--
+				}
+				return new(big.Rat).SetInt64(int64(y)), nil
+			}), cmp.Or(need(args[0], kindDate, kindDateTime), need(first, kindNumber))
+		}},
 		"MONTH":   datePart(false, func(t time.Time) int { return int(t.Month()) }),
 		"DAY":     datePart(false, time.Time.Day),
 		"WEEKDAY": datePart(false, func(t time.Time) int { return int(t.Weekday()) + 1 }), // 1 が日曜

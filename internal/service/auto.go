@@ -71,6 +71,10 @@ var autoFunctions = map[string]function{
 		return expr{kind: kindNumber, eval: func(env *calcEnv) (any, error) {
 			group := make([]string, len(args))
 			for i, a := range args {
+				if a.group != nil {
+					group[i] = a.group(env)
+					continue
+				}
 				var err error
 				if group[i], err = textOf(env, a); err != nil {
 					return nil, err
@@ -375,13 +379,15 @@ func (s *Service) previewAuto(ctx context.Context, tx *sql.Tx, a Actor, o *Objec
 			return nil, err
 		}
 	}
-	for _, rec := range rs {
-		r := &autoRun{ctx: ctx, core: s.core, tx: tx, o: o, names: map[string]string{}, last: map[[2]string]int64{}}
+	// 番号の進み方が分かるように、古いものから続けて数える
+	r := &autoRun{ctx: ctx, core: s.core, tx: tx, o: o, names: map[string]string{}, last: map[[2]string]int64{}}
+	out = make([]FormulaSample, len(rs))
+	for i, rec := range slices.Backward(rs) {
 		v, err := r.value(autoField{f, p}, rec.raw, stamp{time.Now(), a.ID})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, FormulaSample{rec.Title, f.decode(v)})
+		out[i] = FormulaSample{rec.Title, f.decode(v)}
 	}
 	return
 }
@@ -410,7 +416,29 @@ func stampNow(a Actor) (stamp, string) {
 	return stamp{at, a.ID}, store.Time(at)
 }
 
-func usesSequence(formula string) bool {
+func usesSequence(formula string) bool { return len(sequenceGroups(formula)) > 0 }
+
+// sequenceGroups は、式の中の SEQ の引数を返す。番号を数える範囲が変わったかどうかを比べるために使う。
+func sequenceGroups(formula string) (out []string) {
 	tokens, _ := tokenize(formula)
-	return slices.ContainsFunc(tokens, func(t calcToken) bool { return t.kind == 'i' && functionName(t.text) == "SEQ" })
+	for i, t := range tokens {
+		if t.kind != 'i' || functionName(t.text) != "SEQ" {
+			continue
+		}
+		args, depth := "", 0
+		for _, x := range tokens[i+1:] {
+			if x.kind == 'o' && x.text == "(" {
+				depth++
+			}
+			if x.kind == 'o' && x.text == ")" {
+				depth--
+			}
+			if depth == 0 {
+				break
+			}
+			args += string(rune(x.kind)) + x.text + "\x00"
+		}
+		out = append(out, args)
+	}
+	return
 }

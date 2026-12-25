@@ -52,6 +52,7 @@ type expr struct {
 	kind  kind
 	blank bool // "" と書かれたもの。どの型とも比べられ、IF の結果にも使える
 	eval  func(*calcEnv) (any, error)
+	group func(*calcEnv) string // 項目をそのまま書いたもの。連番の区分に使うときの、名前を変えても変わらない値
 }
 
 type calcEnv struct {
@@ -269,6 +270,7 @@ type compiler struct {
 	tokens []calcToken
 	at     int
 	auto   bool // 自動で入れる式。連番などを使える
+	inSeq  int  // SEQ の引数の中。同じ値かどうかだけを見るので、ユーザーと参照も使える
 }
 
 // compile は f の数式を組み立てる。
@@ -420,6 +422,10 @@ func (c *compiler) call(name string) (expr, error) {
 	if !ok {
 		return expr{}, fmt.Errorf("%s という関数はありません", name)
 	}
+	if name == "SEQ" {
+		c.inSeq++
+		defer func() { c.inSeq-- }()
+	}
 	var args []expr
 	if _, ok := c.op(")"); !ok {
 		for {
@@ -453,6 +459,9 @@ func (c *compiler) ref(t calcToken) (expr, error) {
 	if err != nil {
 		return expr{}, err
 	}
+	if (f.Type == TypeUser || f.Type == TypeRelation) && c.inSeq == 0 {
+		return expr{}, fmt.Errorf("%s の項目「%s」は式に使えません", typeNames[f.Type], f.Label)
+	}
 	if e, ok := c.slots[f.ID]; ok {
 		fmt.Fprintf(&c.key, "@%s", f.ID)
 		return e, nil
@@ -462,8 +471,6 @@ func (c *compiler) ref(t calcToken) (expr, error) {
 	}
 	var e expr
 	switch f.Type {
-	case TypeUser, TypeRelation:
-		return e, fmt.Errorf("%s の項目「%s」は式に使えません", typeNames[f.Type], f.Label)
 	case TypeFormula:
 		c.stack = append(c.stack, f.ID)
 		inner, err := c.parse(f.Options.Formula)
@@ -493,6 +500,17 @@ func (c *compiler) ref(t calcToken) (expr, error) {
 		fmt.Fprintf(&c.key, "%s%d%s", f.Type, f.Options.Scale, jsonOf(f.Options.Choices))
 		read := f.reader()
 		e = expr{kind: f.kind(), eval: func(env *calcEnv) (any, error) { return read(env.raw(slot)) }}
+		if f.Type == TypeSelect || f.Type == TypeMultiSelect {
+			e.group = func(env *calcEnv) string {
+				s, _ := env.raw(slot).(string)
+				if f.Type == TypeMultiSelect && s != "" {
+					ids := choiceIDs(s)
+					slices.Sort(ids) // 選択肢を並べ替えても同じ区分になるようにする
+					s = strings.Join(ids, ",")
+				}
+				return s
+			}
+		}
 	}
 	c.slots[f.ID] = e
 	c.prog.uses = append(c.prog.uses, f.ID)

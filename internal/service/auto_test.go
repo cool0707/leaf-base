@@ -160,6 +160,76 @@ func TestSequence(t *testing.T) {
 	e.create(e.customers, map[string]any{e.name: "新"})
 }
 
+func TestSequenceRange(t *testing.T) {
+	e := setupApp(t)
+	c1, c2 := e.create(e.customers, map[string]any{e.name: "甲社"}), e.create(e.customers, map[string]any{e.name: "乙社"})
+	seq := func(label, args string) string {
+		return e.auto(e.orders, label, TypeInteger, Auto{Formula: "SEQ(" + args + ")"})
+	}
+	byCustomer, byOwner, byStatus, byTags := seq("顧客別", "[顧客]"), seq("担当別", "[担当]"), seq("状態別", "[状態]"), seq("タグ別", "[タグ]")
+	byYear, byMonth, both := seq("年度別", "FISCALYEAR([納期])"), seq("月別", `TEXT([納期],"yyyymm")`), seq("顧客と年度別", "[顧客],FISCALYEAR([納期])")
+	add := func(customer any, status string, tags []any, due any) string {
+		id := e.create(e.orders, map[string]any{e.title: "x", e.customer: customer, e.owner: e.admin.ID, e.status: e.choices[status], e.tags: tags, e.due: due})
+		return e.values(id, byCustomer, byOwner, byStatus, byTags, byYear, byMonth, both)
+	}
+	urgent, large := e.choices["急ぎ"], e.choices["大口"]
+	e.want(add(c1, "未着手", []any{urgent, large}, "2026-04-01"), "1 1 1 1 1 1 1")
+	e.want(add(c1, "完了", []any{large, urgent}, "2026-05-31"), "2 2 1 2 2 1 2")
+	e.want(add(c2, "未着手", []any{urgent}, "2027-03-31"), "1 3 2 1 3 1 1")
+	e.want(add(c1, "未着手", nil, "2027-04-01"), "3 4 3 1 1 1 1")
+	e.want(add(nil, "未着手", nil, nil), "1 5 4 2 1 1 1") // 空のものは、空どうしで数える
+
+	// 選択肢の名前や並びを変えても、続きから数える
+	e.ok(e.change(e.orders, e.status, func(f *Field) { f.Options.Choices[0].Label = "受付済み" }))
+	e.ok(e.change(e.orders, e.tags, func(f *Field) { slices.Reverse(f.Options.Choices) }))
+	e.want(add(c2, "未着手", []any{urgent, large}, "2026-05-01"), "2 6 5 3 4 2 2")
+
+	// 作った後で区分を変えても、番号は変わらない
+	id := e.create(e.orders, map[string]any{e.title: "x", e.customer: c1})
+	e.update(e.orders, id, map[string]any{e.customer: c2})
+	e.want(e.values(id, byCustomer), "4")
+
+	// ユーザーと参照を使えるのは SEQ の中だけ
+	for _, src := range []string{"[顧客]", `SEQ([顧客])&[顧客]`, `[担当]&SEQ([担当])`} {
+		_, err := e.CreateField(e.ctx, e.admin, e.app, e.orders, Field{Label: "x", Type: TypeText, Options: FieldOptions{Auto: &Auto{On: autoCreate, Formula: src}}})
+		e.says(err, "式に使えません")
+	}
+	e.says(e.DeleteField(e.ctx, e.admin, e.app, e.orders, e.customer), "使われているため")
+
+	// すでにあるレコードも、範囲ごとに作成した順で数える
+	filled := e.auto(e.orders, "後から", TypeText, Auto{Formula: `FISCALYEAR([納期])&"-"&SEQ(FISCALYEAR([納期]))`, Fill: true})
+	p, err := e.ListRecords(e.ctx, e.admin, e.app, e.orders, RecordQuery{Sort: []Sort{{Field: "createdAt"}}})
+	e.ok(err)
+	var got []string
+	for _, r := range p.Records {
+		got = append(got, fmt.Sprint(r.Values[filled]))
+	}
+	slices.Sort(got)
+	e.want(strings.Join(got, " "), "-1 -2 2026-1 2026-2 2026-3 2026-4 2027-1")
+
+	// 設定中の例は、続けて数えた番号を新しい順に見せる。番号は進めない
+	for range 2 {
+		pv, err := e.PreviewFormula(e.ctx, e.admin, e.app, e.orders, FormulaInput{Formula: "SEQ([状態])", Type: TypeInteger, Label: "例", Auto: &Auto{On: autoCreate}})
+		e.ok(err)
+		var nums []string
+		for _, s := range pv.Samples {
+			nums = append(nums, fmt.Sprint(s.Value))
+		}
+		e.want(strings.Join(nums, " "), "1 4 3 2 1")
+	}
+
+	// 範囲を変えたら知らせる。番号の見せ方だけを変えたときは知らせない
+	set := func(src string) string {
+		w, err := e.UpdateField(e.ctx, e.admin, e.app, e.orders, filled, Field{Label: "後から", Type: TypeText, Options: FieldOptions{Auto: &Auto{On: autoCreate, Formula: src}}})
+		e.ok(err)
+		return strings.Join(w, "")
+	}
+	e.want(set(`"No."&SEQ( FISCALYEAR([納期]) )`), "")
+	if w := set(`"No."&SEQ(YEAR([納期]))`); !strings.Contains(w, "範囲が変わりました") {
+		t.Fatal(w)
+	}
+}
+
 func TestAutoFill(t *testing.T) {
 	e := setupApp(t)
 	other := e.user("b@example.com", "member")
@@ -277,7 +347,7 @@ func TestAutoSettings(t *testing.T) {
 		}
 	}
 	p := preview(FormulaInput{Label: "新番号", Formula: `IF([新番号]="",[件名]&SEQ()&USERNAME(),[新番号])`, Type: TypeText, Auto: &Auto{Start: 7}})
-	if len(p.Samples) != 3 || p.Samples[0].Value != "A7"+e.admin.Name {
+	if len(p.Samples) != 3 || p.Samples[0].Value != "A9"+e.admin.Name || p.Samples[2].Value != "A7"+e.admin.Name {
 		t.Fatalf("%+v", p)
 	}
 }

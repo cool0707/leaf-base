@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { call, type Auto, type Choice, type Field, type FieldOptions, type FieldType, type Rule, type Schema, type Obj, type Value } from './api'
 import { asValue, Display, FieldInput, formatValue, isNumeric, normalize, typeLabels } from './fields'
 import { FormulaInput, showFormula } from './Formula'
+import { buildSequence, groupable, parseSequence, showable, type Period, type Sequence } from './sequence'
 import { Form, Labeled, Modal, toast } from './ui'
 
 /** ユーザー・参照・数式は、ほかの型との間で値を変換できない。 */
@@ -24,8 +25,8 @@ const samples: Partial<Record<FieldType, string>> = { date: '2026-04-01', dateti
 const autoTypes: FieldType[] = ['text', 'longtext', 'integer', 'decimal', 'boolean', 'date', 'datetime', 'user']
 /** 自動で入れる式の例。最初のものを、選んだ直後の式にする。 */
 const autoFormulas: Partial<Record<FieldType, [string, string][]>> = {
-  text: [['連番', '"No." & TEXT(SEQ(), "0000")'], ['年ごとの連番', 'TEXT(TODAY(), "yyyy") & "-" & TEXT(SEQ(YEAR(TODAY())), "0000")'], ['操作した人の名前', 'USERNAME()']],
-  integer: [['連番', 'SEQ()'], ['年ごとの連番', 'SEQ(YEAR(TODAY()))'], ['年', 'YEAR(TODAY())']],
+  text: [['連番', '"No." & TEXT(SEQ(), "0000")'], ['操作した人の名前', 'USERNAME()']],
+  integer: [['連番', 'SEQ()'], ['年', 'YEAR(TODAY())']],
   date: [['今日', 'TODAY()'], ['月末', 'EOMONTH(TODAY(), 0)'], ['1週間後', 'TODAY() + 7']],
   datetime: [['現在の日時', 'NOW()']],
 }
@@ -41,6 +42,33 @@ function Preset({ label, other, options, value, onChange, hint, show }: {
       {options.map(([v, name]) => <option key={v} value={v}>{show ? show(v, name) : name}</option>)}<option value={OTHER}>{other}</option></select></Labeled>
     {custom && <Labeled label={`${label}(${other})`} hint={hint}><input className="code" maxLength={500} value={value} onChange={e => onChange(e.target.value)} /></Labeled>}
   </>
+}
+
+/** 連番の数え方を選ぶ。式を直接書き換えて、ここで表せない形になったら出さない。 */
+function SequenceForm({ value: s, onChange, type, on, fields, unique }: { value: Sequence; onChange: (s: Sequence) => void; type: FieldType; on: Auto['on']; fields: Field[]; unique: boolean }) {
+  const set = (c: Partial<Sequence>) => onChange({ ...s, ...c })
+  const groups = fields.filter(groupable), dates = fields.filter(f => isTime(f.type))
+  const ranged = !!s.period || s.by.length > 0
+  const canShow = !!s.period || fields.some(f => s.by.includes(f.label) && showable(f))
+  const missing = fields.filter(f => s.by.includes(f.label) && !(s.show && type !== 'integer' && showable(f))).map(f => f.label)
+  if (s.period && !(s.show && type !== 'integer')) missing.push('期間')
+  return <fieldset className="sequence"><legend>連番の数え方</legend>
+    <div className="row">
+      <Labeled label="期間ごとに数え直す"><select value={s.period} onChange={e => set({ period: e.target.value as Period, date: e.target.value ? s.date : '', first: 4, show: type !== 'integer' && (!!e.target.value || s.by.length > 0) })}>
+        <option value="">数え直さない</option><option value="year">年ごと</option><option value="fiscal">年度ごと</option><option value="month">月ごと</option><option value="day">日ごと</option></select></Labeled>
+      {s.period === 'fiscal' && <Labeled label="年度の始まり"><select value={s.first} onChange={e => set({ first: Number(e.target.value) })}>{Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>{i + 1}月</option>)}</select></Labeled>}
+      {s.period && <Labeled label="期間を決める日付"><select value={s.date} onChange={e => set({ date: e.target.value })}>
+        <option value="">{on === 'create' ? 'レコードを作成した日' : '保存した日'}</option>{dates.map(f => <option key={f.id} value={f.label}>{f.label}</option>)}</select></Labeled>}
+    </div>
+    {groups.length > 0 && <div className="field"><span>同じ値のものごとに数える</span><div className="checks">{groups.map(f => <label className="check" key={f.id}>
+      <input type="checkbox" checked={s.by.includes(f.label)} onChange={e => set({ by: groups.map(g => g.label).filter(l => (l === f.label ? e.target.checked : s.by.includes(l))), show: s.show || (type !== 'integer' && e.target.checked && showable(f)) })} />{f.label}</label>)}</div></div>}
+    {type !== 'integer' && <div className="row">
+      <Labeled label="番号の前の文字"><input maxLength={50} value={s.prefix} onChange={e => set({ prefix: e.target.value })} /></Labeled>
+      <Labeled label="番号の桁数"><select value={s.digits} onChange={e => set({ digits: Number(e.target.value) })}>{Array.from({ length: Math.max(8, s.digits) }, (_, i) => <option key={i} value={i + 1}>{i === 0 ? 'そろえない' : `${i + 1}桁`}</option>)}</select></Labeled></div>}
+    {type !== 'integer' && canShow && <label className="check"><input type="checkbox" checked={s.show} onChange={e => set({ show: e.target.checked })} />期間や項目の値を番号の前に付ける(2026-0001 など)</label>}
+    {ranged && <small className="muted">{on === 'create' && (s.by.length > 0 || s.date) ? '作成したときの値で数えます。後から値を変えても、番号は変わりません。' : ''}{(s.by.length > 0 || s.date) && '値が空のものは、空のものどうしで数えます。'}</small>}
+    {unique && missing.length > 0 && <small className="err" role="alert">番号に{missing.map(l => `「${l}」`).join('')}が含まれないため、範囲が違うと同じ番号になり、「値の重複を禁止する」で保存できなくなります。</small>}
+  </fieldset>
 }
 
 export function FieldForm({ base, dev, schema, object, field, onClose, saved }: { base: string; dev: boolean; schema: Schema; object: Obj; field?: Field; onClose: () => void; saved: () => Promise<void> }) {
@@ -79,6 +107,8 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
     return shown ? ` 例: ${shown.text}` : ''
   }
   const picked = Array.isArray(initial) ? initial.filter(v => draft.options.choices!.some(c => c.id === v)) : type === 'select' && !draft.options.choices!.some(c => c.id === initial) ? null : initial
+  const others = object.fields.filter(f => f.id !== field?.id)
+  const seq = auto && (type === 'text' || type === 'integer') ? parseSequence(auto.formula ?? '', type, others) : undefined
   const usesSeq = /seq\s*\(/i.test((auto?.formula ?? '').normalize('NFKC'))
   const save = async () => {
     // 書き換えていない式は、保存してあるもの(IDでの表記)をそのまま送る。同時に項目名を変えても通るように
@@ -119,10 +149,11 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
         {auto && <>
           {type === 'user' ? <p className="muted">{auto.on === 'create' ? '作成した人' : '最後に変更した人'}が入ります。</p> : <>
             {autoFormulas[type] && <div className="inserts">例:{autoFormulas[type].map(([name, src]) => <button type="button" key={name} onClick={() => setAuto({ ...auto, formula: src })}>{name}</button>)}</div>}
+            {seq && <SequenceForm value={seq} onChange={s => setAuto({ ...auto, formula: buildSequence(s, type, others) })} type={type} on={auto.on} fields={others} unique={isUnique} />}
             <FormulaInput label="入れる値(式)" value={auto.formula ?? ''} onChange={v => setAuto({ ...auto, formula: v })} fields={object.fields} url={`${base}/formula`} fieldId={field?.id} scale={scale}
               auto={{ type, label, on: auto.on, start: usesSeq ? auto.start : undefined }} />
             {auto.on === 'save' && <small className="muted">式の中でこの項目自身を使うと、変更する前の値になります。例: {'IF([状態] = "完了", IF([完了日] = "", TODAY(), [完了日]), "")'}</small>}
-            {usesSeq && <Labeled label="連番の開始番号" hint={auto.on === 'save' ? '変更するたびに新しい番号になります。番号を変えたくないときは「作成したときに入れる」を選んでください' : 'すでに番号が進んでいるときは、大きい方から続けます'}>
+            {usesSeq && <Labeled label="連番の開始番号" hint={auto.on === 'save' ? '変更するたびに新しい番号になります。番号を変えたくないときは「作成したときに入れる」を選んでください' : seq && (seq.period || seq.by.length) ? '範囲ごとに、この番号から数えます。すでに番号が進んでいる範囲は、大きい方から続けます' : 'すでに番号が進んでいるときは、大きい方から続けます'}>
               <input type="number" min={1} step={1} value={auto.start || 1} onChange={e => setAuto({ ...auto, start: Number(e.target.value) })} /></Labeled>}
           </>}
           <label className="check"><input type="checkbox" checked={!!auto.fill} onChange={e => setAuto({ ...auto, fill: e.target.checked })} />すでにあるレコードの空欄にも入れる({auto.on === 'create' ? '作成した日時と人をもとに、作成した順で' : '最後に変更した日時と人をもとに'})</label></>}

@@ -32,6 +32,7 @@ const help: [string, string, string][] = [
   ['TODAY / NOW', '[納期] - TODAY()', '今日の日付・現在の日時'],
   ['DATE', 'DATE(2026, 4, 1)', '年月日から日付を作る'],
   ['YEAR / MONTH / DAY / WEEKDAY', 'WEEKDAY([受付日]) = 1', '日付の一部。曜日は日曜が 1'],
+  ['FISCALYEAR', 'FISCALYEAR([受付日])', '年度。4月以外に始まるときは FISCALYEAR([受付日], 10) のように月を指定します'],
   ['HOUR / MINUTE', 'HOUR([受付日時])', '時刻の一部'],
   ['EDATE / EOMONTH', 'EOMONTH([請求日], 1)', '何か月後の日・月末'],
   ['DATEDIF', 'DATEDIF([入社日], TODAY(), "Y")', '期間。"Y" 年、"M" 月、"D" 日、"YM"、"MD"'],
@@ -40,7 +41,7 @@ const help: [string, string, string][] = [
 /** 自動で入れる式でだけ使える関数 */
 const autoHelp: typeof help = [
   ['SEQ', '"R-" & TEXT(SEQ(), "0000")', '1から順に増える番号。消したレコードの番号は再び使いません'],
-  ['SEQ(区分)', 'SEQ(YEAR(TODAY()))', '区分ごとに1から数える。年ごと・分類ごとの番号に'],
+  ['SEQ(区分, …)', 'SEQ([顧客], FISCALYEAR(TODAY()))', '区分ごとに1から数える。ユーザーと参照の項目も区分にできます'],
   ['USERNAME', 'USERNAME()', '操作した人の表示名'],
 ]
 

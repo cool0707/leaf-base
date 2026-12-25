@@ -298,6 +298,10 @@ func checkField(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, old, now
 		}
 		if used := count("SELECT count(*)" + from + " WHERE " + old.col() + " IS NOT NULL"); old.Options.Auto == nil && used > 0 && usesSequence(now.Options.Auto.Formula) {
 			n.warn("既存の%d件の値はそのまま残します。連番が重ならないように、開始番号を確認してください", used)
+		} else if a := old.Options.Auto; a != nil && used > 0 {
+			if groups := sequenceGroups(now.Options.Auto.Formula); len(groups) > 0 && !slices.Equal(groups, sequenceGroups(a.Formula)) {
+				n.warn("番号を数える範囲が変わりました。新しい範囲では開始番号から数えます。既存の%d件の番号は変わりません", used)
+			}
 		}
 	}
 	nulls := 0

@@ -93,3 +93,4 @@ input[type=radio] { accent-color: var(--accent) } .choices { border: 0; padding:
 .access tbody th { text-align: left; font-weight: normal; min-width: 14em; }
 .access .whole th { font-weight: bold; }
 .access select.none { color: var(--muted); }
+.sequence { align-items: stretch; padding: 12px 14px } .sequence .row { align-items: flex-start } .sequence .row > .field { flex: 1 } .checks { display: flex; flex-wrap: wrap; gap: 6px 16px }
