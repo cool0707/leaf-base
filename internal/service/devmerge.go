@@ -239,6 +239,9 @@ func (m *merger) object(c *SchemaChange, base, main, branch Object) Object {
 				if f.Type == TypeFormula {
 					d += " = " + showFormula(f.Options.Formula, m.label)
 				}
+				if f.Options.Auto != nil {
+					d += "・" + describeAuto(f.Options.Auto, m.label)
+				}
 				if f.Required {
 					d += "・必須"
 				}
@@ -369,6 +372,9 @@ func (m *merger) field(c *SchemaChange, base, main, branch Field) Field {
 		return showFormula(s, m.label)
 	})
 	out.Options.Format = pick(m, c, "format", "表示形式", base.Options.Format, main.Options.Format, branch.Options.Format, plain)
+	out.Options.Auto = pick(m, c, "auto", "値の入れ方", base.Options.Auto, main.Options.Auto, branch.Options.Auto, func(a *Auto) string {
+		return describeAuto(a, m.label)
+	})
 	// 選択肢の名前などは、その値を設定した側の定義で見せる
 	owner := func(same func(Field) bool) Field {
 		for _, f := range []Field{branch, main, base} {
@@ -525,6 +531,7 @@ func (d *SchemaDiff) check(ctx context.Context, tx *sql.Tx, main, final *Schema)
 			noteOf("object:"+o.ID).block("「%s」の項目が%d個を超えます", o.Label, maxFields)
 		}
 		was, _ := main.object(o.ID)
+		valid := true
 		for i := range o.Fields {
 			f := &o.Fields[i]
 			if f.Type == TypeRelation {
@@ -537,6 +544,7 @@ func (d *SchemaDiff) check(ctx context.Context, tx *sql.Tx, main, final *Schema)
 			n := noteOf("field:" + f.ID)
 			if err := final.normalizeField(o, f); err != nil {
 				n.block("「%s」: %s", f.Label, err)
+				valid = false
 				continue
 			}
 			if was == nil {
@@ -553,6 +561,9 @@ func (d *SchemaDiff) check(ctx context.Context, tx *sql.Tx, main, final *Schema)
 				return err
 			}
 			n.Warnings, n.Blockers = append(n.Warnings, found.Warnings...), append(n.Blockers, found.Blockers...)
+		}
+		if _, err := o.autos(); err != nil && valid { // 1つずつは正しくても、互いの結果を必要とすることがある
+			d.block("「%s」: %s", o.Label, err)
 		}
 		if was == nil {
 			continue
@@ -744,7 +755,17 @@ func (s *Service) MergeDevBranch(ctx context.Context, a Actor, appID, id, seen s
 			if point, err = s.savePoint(ctx, main, appID, pointMerge, b.ID); err != nil {
 				return err
 			}
-			return applySchema(ctx, tx, was, final)
+			if err := applySchema(ctx, tx, was, final); err != nil {
+				return err
+			}
+			for _, o := range final.Objects {
+				if from, err := was.object(o.ID); err != nil {
+					continue // 新しいテーブルには、まだレコードがない
+				} else if err := s.fillAutos(ctx, tx, o, func(f Field) bool { return f.fills(find(from.Fields, f.ID, fieldID)) }); err != nil {
+					return err
+				}
+			}
+			return nil
 		}); err != nil {
 			return err
 		}

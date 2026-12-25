@@ -264,4 +264,12 @@ CREATE TABLE _meta_field_versions (
   created_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX _meta_field_versions_field ON _meta_field_versions(field_id, id);
+`, `
+-- 自動で入れる項目の連番。grp は SEQ の引数で分けた組、last は最後に使った番号。レコードを消しても戻さない。
+CREATE TABLE _sequences (
+  field_id TEXT NOT NULL REFERENCES _meta_fields(id) ON DELETE CASCADE,
+  grp TEXT NOT NULL,
+  last INTEGER NOT NULL,
+  PRIMARY KEY (field_id, grp)
+) STRICT, WITHOUT ROWID;
 `}

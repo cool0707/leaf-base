@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { call, get, type AccessRule, type AccessSettings, type Field, type Obj } from './api'
-import { typeLabels } from './fields'
+import { isComputed, typeLabels } from './fields'
 import { Pending, toast, toastError, useLoad } from './ui'
 
 type Level = 'read' | 'write'
@@ -47,13 +47,14 @@ function Editor({ appId, object, roles: all, initial, saved }: { appId: string; 
 
   const row = (id: string, name: string, kind: string, field?: Field) => {
     const grants = rules[id]
+    const computed = !!field && isComputed(field)
     const stuck = field ? blocks(field) : []
     return <tr key={id} className={id ? '' : 'whole'}><th scope="row">{name}<small className="muted">{kind}</small>
       {stuck.length > 0 && <small className="err">必須で初期値もないため、「{stuck.map(r => r.name).join('」「')}」だけの人はレコードを作成できません</small>}</th>
       <td><select aria-label={`${name}の制限`} value={grants ? 'on' : ''} onChange={e => limit(id, e.target.value === 'on')}><option value="">制限しない</option><option value="on">ロールで制限</option></select></td>
       {roles.map(r => <td key={r.id}>{!grants ? <span className="muted">—</span>
-        : <select aria-label={`${name}: ${r.name}`} className={grants[r.id] ? '' : 'none'} value={field?.type === 'formula' && grants[r.id] ? 'read' : grants[r.id] ?? ''} onChange={e => grant(id, r.id, e.target.value)}>
-          {field?.type !== 'formula' && <option value="write">編集</option>}<option value="read">閲覧</option><option value="">なし</option></select>}</td>)}</tr>
+        : <select aria-label={`${name}: ${r.name}`} className={grants[r.id] ? '' : 'none'} value={computed && grants[r.id] ? 'read' : grants[r.id] ?? ''} onChange={e => grant(id, r.id, e.target.value)}>
+          {!computed && <option value="write">編集</option>}<option value="read">閲覧</option><option value="">なし</option></select>}</td>)}</tr>
   }
   return (
     <div className="page access">

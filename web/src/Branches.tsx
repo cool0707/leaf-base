@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { call, get, type AppInfo, type Branch, type Diff, type DiffCell, type DiffEntry, type Field, type Filter, type Obj, type Schema, type Value } from './api'
-import { Display, FieldInput, isNumeric } from './fields'
+import { Display, FieldInput, isComputed, isNumeric } from './fields'
 import { Grid } from './Grid'
 import { BranchContext, dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, useSession, useUserName } from './ui'
 
@@ -86,6 +86,7 @@ function Review({ app, object, url, changed }: { app: AppInfo; object: Obj; url:
   const choose = (id: string, key: string, take: Take) => setTakes(t => ({ ...t, [id]: { ...t[id], [key]: take } }))
   const chooseAll = (take: Take) => setTakes(Object.fromEntries(conflicts.map(e =>
     [e.recordId, Object.fromEntries(keys(e).map(k => [k, e.conflict === 'deleted' ? 'main' : take]))])))
+  const autos = object.fields.filter(f => f.options.auto)
   const blocked = data.conflicts + data.problems > 0
   return (
     <div className="page review">
@@ -106,6 +107,7 @@ function Review({ app, object, url, changed }: { app: AppInfo; object: Obj; url:
           <button className="primary" disabled={busy || decided.length === 0} onClick={() => act(() => call('POST', `${url}/resolve`, { seq: data.seq, records: decided.map(e => ({ recordId: e.recordId, take: takes[e.recordId] })) }), '競合を解消しました')}>選んだ{decided.length}件を確定</button></span>}</div>}
       {data.problems > 0 && <div className="notice error">本番に反映できない変更が{data.problems}件あります。{b.status === 'in_review' ? '下書きに戻して修正してください。' : '修正してください。'}</div>}
       {data.total === 0 && <p className="muted">まだ変更がありません</p>}
+      {isOpen(b) && data.total > 0 && autos.length > 0 && <p className="muted">自動で入る項目(「{autos.map(f => f.label).join('」「')}」)の値は、本番に反映するときに決まります。</p>}
       {entries.map(e => <EntryCard key={e.recordId} entry={e} object={object} refs={refs} take={takes[e.recordId]} choose={canResolve && !e.locked ? (k, t) => choose(e.recordId, k, t) : undefined}
         href={isOpen(b) && e.conflict !== 'deleted' ? `#/apps/${app.id}/${object.id}~${b.id}/${e.recordId}` : undefined}
         revert={b.status === 'draft' && canDraft ? () => { if (confirm('このレコードへの変更を取り消しますか？')) void act(() => call('DELETE', `${url}/changes/${e.recordId}`), '変更を取り消しました') } : undefined} />)}
@@ -150,7 +152,7 @@ function EntryCard({ entry: e, object, refs, take, choose, href, revert }: {
 export function BulkEdit({ url, appId, object, filters, search, total, onClose, done }: {
   url: string; appId: string; object: Obj; filters: Filter[]; search: string; total: number; onClose: () => void; done: () => void
 }) {
-  const fields = object.fields.filter(f => !f.unique && !f.readOnly && f.type !== 'formula')
+  const fields = object.fields.filter(f => !f.unique && !f.readOnly && !isComputed(f))
   const [fieldId, setField] = useState(fields[0]?.id ?? '')
   const [op, setOp] = useState('set')
   const [value, setValue] = useState<Value>(null)

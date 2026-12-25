@@ -11,7 +11,10 @@ export interface FieldOptions {
   default?: Value // @today, @now, @me は入力するときに決まる
   rule?: Rule
   formula?: string; result?: FieldType // 数式の項目
+  auto?: Auto
 }
+/** 入力せず、保存するときに自動で入れる項目の設定。ユーザーの項目には式がなく、操作した人が入る。 */
+export interface Auto { on: 'create' | 'save'; formula?: string; start?: number; fill?: boolean }
 export interface Field { id: string; label: string; type: FieldType; required: boolean; unique: boolean; options: FieldOptions; readOnly?: boolean }
 /** text は、型を変える前の値(履歴でだけ現れる)。 */
 export type Value = string | number | boolean | string[] | { text: string } | null | undefined

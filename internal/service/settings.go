@@ -74,6 +74,9 @@ func (f *Field) normalizeSettings(o *Object, in FieldOptions) error {
 	if f.Type == TypeFormula {
 		return nil
 	}
+	if in.Auto != nil {
+		return f.normalizeAuto(o, *in.Auto)
+	}
 	if in.Rule != nil {
 		r, err := f.normalizeRule(o, *in.Rule)
 		if err != nil {
@@ -364,12 +367,16 @@ func (o *Object) with(f Field) *Object {
 	return &out
 }
 
-// sources は、項目の数式と入力規則の条件をつなげたもの。
+// sources は、項目の数式・自動で入れる式・入力規則の条件をつなげたもの。
 func (f Field) sources() string {
-	if r := f.Options.Rule; r != nil {
-		return f.Options.Formula + "\n" + r.Formula
+	out := f.Options.Formula
+	if a := f.Options.Auto; a != nil {
+		out += "\n" + a.Formula
 	}
-	return f.Options.Formula
+	if r := f.Options.Rule; r != nil {
+		out += "\n" + r.Formula
+	}
+	return out
 }
 
 // renamedChoices は、名前を変えた選択肢を式の中で使っている項目を知らせる。式は選択肢を名前で比べるため。
@@ -400,6 +407,9 @@ func (o *Object) formulaUsing(id string) string {
 // refreshFormulas は、項目を変えた後もすべての式が成り立つことを確かめ、結果の型が変わった数式を保存する。
 func (o *Object) refreshFormulas(ctx context.Context, tx *sql.Tx) (changed bool, err error) {
 	if _, err := o.conditions(); err != nil {
+		return false, err
+	}
+	if _, err := o.autos(); err != nil {
 		return false, err
 	}
 	for i := range o.Fields {
@@ -475,6 +485,11 @@ type FormulaInput struct {
 	FieldID string `json:"fieldId"` // 編集中の項目。新しい項目なら空
 	Formula string `json:"formula"`
 	Scale   int    `json:"scale"`
+
+	// 自動で入れる式を試すときだけ指定する。Auto の式の代わりに Formula を使う
+	Auto  *Auto     `json:"auto"`
+	Type  FieldType `json:"type"`
+	Label string    `json:"label"` // 自分自身を使う式のため、まだ保存していない名前も渡す
 }
 
 type FormulaSample struct {
@@ -494,6 +509,17 @@ func (s *Service) PreviewFormula(ctx context.Context, a Actor, appID, objectID s
 	}
 	out.Samples = []FormulaSample{}
 	err = s.readObject(ctx, a, appID, objectID, func(tx *sql.Tx, sc *Schema, o *Object) error {
+		if in.Auto != nil {
+			auto := *in.Auto
+			auto.Formula = in.Formula
+			f := Field{ID: in.FieldID, Label: cmp.Or(strings.TrimSpace(in.Label), "\x00"), Type: in.Type, Options: FieldOptions{Scale: in.Scale, Auto: &auto}}
+			if err := sc.normalizeField(o, &f); err != nil {
+				return err
+			}
+			out.Result = f.Type
+			out.Samples, err = s.previewAuto(ctx, tx, a, o, f)
+			return err
+		}
 		label := o.label(in.FieldID)
 		if label == "" {
 			label = "\x00" // まだ名前のない項目。式の中の項目名とは決して一致しない

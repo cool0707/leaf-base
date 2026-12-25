@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cool0707/leaf-base/internal/store"
 )
@@ -234,6 +235,7 @@ func (c *rawCell) UnmarshalJSON(b []byte) error {
 
 type changeset struct {
 	recordID, action string
+	author           string // 作成した人。変更なら最後に変更した人
 	changes          map[string]rawCell
 	baseSeq, version int64
 }
@@ -243,11 +245,11 @@ func loadChangesets(ctx context.Context, tx *sql.Tx, branchID, recordID string) 
 	return collect(ctx, tx, func(r *sql.Rows) (*changeset, error) {
 		c := &changeset{}
 		var raw string
-		if err := r.Scan(&c.recordID, &c.action, &raw, &c.baseSeq, &c.version); err != nil {
+		if err := r.Scan(&c.recordID, &c.action, &c.author, &raw, &c.baseSeq, &c.version); err != nil {
 			return nil, err
 		}
 		return c, json.Unmarshal([]byte(raw), &c.changes)
-	}, "SELECT record_id, action_type, changes, base_seq, version FROM data_changesets WHERE branch_id = ? AND (? = '' OR record_id = ?) ORDER BY id",
+	}, "SELECT record_id, action_type, iif(action_type = 'CREATE', created_by, updated_by), changes, base_seq, version FROM data_changesets WHERE branch_id = ? AND (? = '' OR record_id = ?) ORDER BY id",
 		branchID, recordID, recordID)
 }
 
@@ -327,7 +329,12 @@ func (s *Service) CreateBranchRecord(ctx context.Context, a Actor, appID, object
 		if err != nil {
 			return err
 		}
-		if err := o.checkConditions(enc, everyField); err != nil {
+		by, _ := stampNow(a)
+		auto, err := s.autoValues(ctx, tx, o, id, enc, by, true, false) // 条件を調べるためだけに使う
+		if err != nil {
+			return err
+		}
+		if err := o.checkConditions(overlaid(enc, auto), everyField); err != nil {
 			return err
 		}
 		c := b.newChangeset(id, actionCreate)
@@ -370,9 +377,15 @@ func (s *Service) UpdateBranchRecord(ctx context.Context, a Actor, appID, object
 		if err != nil {
 			return err
 		}
-		if err := o.checkConditions(overlaid(cur.raw, enc), func(id string) bool {
+		by, _ := stampNow(a)
+		auto, err := s.autoValues(ctx, tx, o, id, overlaid(cur.raw, enc), by, c.action == actionCreate, false)
+		if err != nil {
+			return err
+		}
+		next := overlaid(enc, auto)
+		if err := o.checkConditions(overlaid(cur.raw, next), func(id string) bool {
 			f, _ := o.field(id)
-			v, ok := enc[id]
+			v, ok := next[id]
 			return ok && !f.sameRaw(cur.raw[id], v)
 		}); err != nil {
 			return err
@@ -450,6 +463,9 @@ func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, 
 		}
 		if f.Type == TypeFormula {
 			return invalid("数式の項目は変更できません")
+		}
+		if f.Options.Auto != nil {
+			return invalid("自動で値が入る項目は変更できません")
 		}
 		rules, err := o.conditions()
 		if err != nil {
@@ -614,6 +630,7 @@ type DiffEntry struct {
 
 	set  *changeset
 	main *Record
+	auto map[string]any // 反映するときに自動で入れる値
 }
 
 func (e *DiffEntry) hasProblem() bool {
@@ -629,6 +646,9 @@ type Diff struct {
 	Hidden    int               `json:"hidden"` // 見る権限のない項目の変更を含む件数。あれば承認できない
 	Entries   []*DiffEntry      `json:"entries"`
 	Refs      map[string]string `json:"refs"`
+
+	at   time.Time
+	auto *autoRun
 }
 
 // redact は、見る権限のない内容を比較の結果から取り除く。o は印の付いた元の定義。
@@ -637,7 +657,7 @@ func (d *Diff) redact(o *Object) {
 	for _, e := range d.Entries {
 		for id := range e.set.changes {
 			f, _ := o.field(id)
-			e.Hidden = e.Hidden || f.hidden
+			e.Hidden = e.Hidden || f.hidden && f.Options.Auto == nil // 自動で入る値は、人の判断を必要としない
 		}
 		why := ""
 		e.Cells = slices.DeleteFunc(e.Cells, func(c DiffCell) bool {
@@ -723,8 +743,8 @@ func (h mainHistory) base(recordID, fieldID string, since int64, now any) any {
 	return now
 }
 
-func computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branch) (*Diff, error) {
-	d := &Diff{Branch: b, Entries: []*DiffEntry{}}
+func (s *Service) computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branch) (*Diff, error) {
+	d := &Diff{Branch: b, Entries: []*DiffEntry{}, at: time.Now()}
 	sets, err := loadChangesets(ctx, tx, b.ID, "")
 	if err != nil {
 		return nil, err
@@ -797,7 +817,10 @@ func computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branc
 		d.Entries = append(d.Entries, e)
 	}
 	if b.isOpen() {
-		if err := validateBranch(ctx, tx, sc, o, b, d.Entries); err != nil {
+		if d.auto, err = s.newAutoRun(ctx, tx, o); err != nil {
+			return nil, err
+		}
+		if err := d.validate(ctx, tx, sc, o); err != nil {
 			return nil, err
 		}
 	}
@@ -813,8 +836,9 @@ func computeDiff(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branc
 	return d, nil
 }
 
-// validateBranch は、ブランチの作成後に本番の定義や他のレコードが変わって入れられなくなった変更を見つける。
-func validateBranch(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Branch, entries []*DiffEntry) error {
+// validate は、ブランチの作成後に本番の定義や他のレコードが変わって入れられなくなった変更を見つける。自動で入れる値もここで決める。
+func (d *Diff) validate(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object) error {
+	b, entries := d.Branch, d.Entries
 	mark := func(e *DiffEntry, f Field, why string) {
 		i := slices.IndexFunc(e.Cells, func(c DiffCell) bool { return c.FieldID == f.ID })
 		if i < 0 {
@@ -840,15 +864,34 @@ func validateBranch(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, b Br
 		if e.main != nil {
 			raw = maps.Clone(e.main.raw)
 		}
+		changed := map[string]bool{}
 		for id, c := range e.set.changes {
+			f, ok := o.field(id)
+			changed[id] = ok && !f.sameRaw(raw[id], c.New)
 			raw[id] = c.New
-			if f, ok := o.field(id); ok {
+			if ok {
 				if why := f.violation(c.New); why != "" {
 					mark(e, f, why)
 				}
 			}
 		}
-		for id, why := range rules.check(raw, func(id string) bool { _, ok := e.set.changes[id]; return ok }) {
+		if e.Action == actionCreate || slices.Contains(slices.Collect(maps.Values(changed)), true) {
+			var bad map[string]string
+			if e.auto, bad, err = d.auto.forSave(e.RecordID, raw, stamp{d.at, e.set.author}, e.Action == actionCreate); err != nil {
+				return err
+			}
+			for id, why := range bad {
+				f, _ := o.field(id)
+				mark(e, f, why)
+			}
+		}
+		touched := func(id string) bool {
+			_, set := e.set.changes[id]
+			v, auto := e.auto[id]
+			f, _ := o.field(id)
+			return set || auto && !f.sameRaw(raw[id], v)
+		}
+		for id, why := range rules.check(overlaid(raw, e.auto), touched) {
 			f, _ := o.field(id)
 			mark(e, f, why)
 		}
@@ -949,7 +992,7 @@ func (s *Service) BranchDiff(ctx context.Context, a Actor, appID, objectID, bran
 			return err
 		}
 		// 件数や競合は、見えない項目も含めて数える。そうしないと、反映できない理由が分からなくなる
-		if d, err = computeDiff(ctx, tx, sc, o, b); err != nil {
+		if d, err = s.computeDiff(ctx, tx, sc, o, b); err != nil {
 			return err
 		}
 		d.redact(o)
@@ -1011,7 +1054,7 @@ func (s *Service) ResolveBranch(ctx context.Context, a Actor, appID, objectID, b
 		if err := a.requireIn(need, appID, o.ID); err != nil {
 			return err
 		}
-		d, err := computeDiff(ctx, tx, sc, o, b)
+		d, err := s.computeDiff(ctx, tx, sc, o, b)
 		if err != nil {
 			return err
 		}
@@ -1153,7 +1196,7 @@ func (s *Service) MergeBranch(ctx context.Context, a Actor, appID, objectID, bra
 		if err := checkVersion(b, version); err != nil {
 			return err
 		}
-		d, err := computeDiff(ctx, tx, sc, o, b)
+		d, err := s.computeDiff(ctx, tx, sc, o, b)
 		if err != nil {
 			return err
 		}
@@ -1166,7 +1209,7 @@ func (s *Service) MergeBranch(ctx context.Context, a Actor, appID, objectID, bra
 		if d.redact(o); d.Hidden > 0 {
 			return fail(CodeForbidden, "閲覧権限のない項目の変更が%d件に含まれているため、反映できません。すべての項目を見られる人が反映してください", d.Hidden)
 		}
-		if err := applyDiff(ctx, tx, a, o, b, d.Entries); err != nil {
+		if err := applyDiff(ctx, tx, a, o, d); err != nil {
 			return err
 		}
 		if err := s.enqueueMerged(ctx, tx, a, appID, o, b, d.Entries); err != nil {
@@ -1176,7 +1219,8 @@ func (s *Service) MergeBranch(ctx context.Context, a Actor, appID, objectID, bra
 	})
 }
 
-func applyDiff(ctx context.Context, tx *sql.Tx, a Actor, o *Object, b Branch, entries []*DiffEntry) error {
+func applyDiff(ctx context.Context, tx *sql.Tx, a Actor, o *Object, d *Diff) error {
+	b, entries := d.Branch, d.Entries
 	// 同じブランチ内のレコード同士の参照を、反映する順序に関係なく扱えるようにする
 	if _, err := tx.ExecContext(ctx, "PRAGMA defer_foreign_keys = ON"); err != nil {
 		return err
@@ -1195,7 +1239,7 @@ func applyDiff(ctx context.Context, tx *sql.Tx, a Actor, o *Object, b Branch, en
 			return err
 		}
 	}
-	now := store.Now()
+	now := store.Time(d.at)
 	for _, action := range []string{actionDelete, actionUpdate, actionCreate} {
 		for _, e := range entries {
 			if e.Action != action || (action == actionDelete && e.main == nil) { // 本番でも削除済み
@@ -1220,6 +1264,9 @@ func applyDiff(ctx context.Context, tx *sql.Tx, a Actor, o *Object, b Branch, en
 					continue
 				}
 				cell, ok := e.set.changes[f.ID]
+				if v, auto := e.auto[f.ID]; auto {
+					cell.New, ok = v, !f.sameRaw(old, v)
+				}
 				if !ok {
 					continue
 				}
@@ -1254,7 +1301,7 @@ func applyDiff(ctx context.Context, tx *sql.Tx, a Actor, o *Object, b Branch, en
 			}
 		}
 	}
-	return nil
+	return d.auto.save()
 }
 
 // enqueueMerged は反映の通知を登録する。担当者への通知は、一括変更で大量に届かないよう1人1項目につき1通にまとめる。

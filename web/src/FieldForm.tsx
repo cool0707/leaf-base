@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { call, type Choice, type Field, type FieldOptions, type FieldType, type Rule, type Schema, type Obj, type Value } from './api'
+import { call, type Auto, type Choice, type Field, type FieldOptions, type FieldType, type Rule, type Schema, type Obj, type Value } from './api'
 import { asValue, Display, FieldInput, formatValue, isNumeric, normalize, typeLabels } from './fields'
 import { FormulaInput, showFormula } from './Formula'
 import { Form, Labeled, Modal, toast } from './ui'
@@ -21,6 +21,14 @@ const patterns: [string, string][] = [['', '指定しない'], ['[^\\s@]+@[^\\s@
   ['[0-9]+', '半角数字'], ['[0-9A-Za-z]+', '半角英数字'], ['[ァ-ヶー・　 ]+', '全角カタカナ']]
 const dynamic: Partial<Record<FieldType, [string, string]>> = { date: ['@today', '入力した日'], datetime: ['@now', '入力した日時'], user: ['@me', '入力した人'] }
 const samples: Partial<Record<FieldType, string>> = { date: '2026-04-01', datetime: '2026-04-01T09:05:00', text: '山田', longtext: '山田' }
+const autoTypes: FieldType[] = ['text', 'longtext', 'integer', 'decimal', 'boolean', 'date', 'datetime', 'user']
+/** 自動で入れる式の例。最初のものを、選んだ直後の式にする。 */
+const autoFormulas: Partial<Record<FieldType, [string, string][]>> = {
+  text: [['連番', '"No." & TEXT(SEQ(), "0000")'], ['年ごとの連番', 'TEXT(TODAY(), "yyyy") & "-" & TEXT(SEQ(YEAR(TODAY())), "0000")'], ['操作した人の名前', 'USERNAME()']],
+  integer: [['連番', 'SEQ()'], ['年ごとの連番', 'SEQ(YEAR(TODAY()))'], ['年', 'YEAR(TODAY())']],
+  date: [['今日', 'TODAY()'], ['月末', 'EOMONTH(TODAY(), 0)'], ['1週間後', 'TODAY() + 7']],
+  datetime: [['現在の日時', 'NOW()']],
+}
 const OTHER = '\0'
 
 /** 用意した候補から選ぶか、自由に入力する。 */
@@ -50,9 +58,12 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
   const [format, setFormat] = useState(was.format ?? '')
   const [initial, setInitial] = useState<Value>(was.default ?? null)
   const [rule, setRuleOnly] = useState<Rule>({ ...was.rule, formula: showFormula(was.rule?.formula ?? '', object.fields) })
+  const [auto, setAuto] = useState<Auto | undefined>(was.auto && { ...was.auto, formula: showFormula(was.auto.formula ?? '', object.fields) })
   const setRule = (r: Rule) => setRuleOnly({ ...rule, ...r })
+  const newAuto = (t: FieldType): Auto => ({ on: auto?.on ?? 'create', fill: auto?.fill ?? true, formula: autoFormulas[t]?.[0]?.[1] ?? '' })
   const setType = (t: FieldType) => { // 型に合わない設定は残さない
     setTypeOnly(t); setFormat(''); setInitial(null); setFixedMode(false); setRuleOnly({ formula: rule.formula, message: rule.message })
+    setAuto(auto && autoTypes.includes(t) ? newAuto(t) : undefined)
     if (t === 'decimal' && scale < 1) setScale(2)
   }
   const fixed = !!field && !dev
@@ -68,15 +79,17 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
     return shown ? ` 例: ${shown.text}` : ''
   }
   const picked = Array.isArray(initial) ? initial.filter(v => draft.options.choices!.some(c => c.id === v)) : type === 'select' && !draft.options.choices!.some(c => c.id === initial) ? null : initial
+  const usesSeq = /seq\s*\(/i.test((auto?.formula ?? '').normalize('NFKC'))
   const save = async () => {
     // 書き換えていない式は、保存してあるもの(IDでの表記)をそのまま送る。同時に項目名を変えても通るように
     const source = (text: string, saved = '') => (text === showFormula(saved, object.fields) ? saved : text)
     const cleaned = Object.fromEntries(Object.entries({ ...rule, formula: source(rule.formula ?? '', was.rule?.formula) }).filter(([, v]) => normalize(v as Value) !== null && v !== 0)) as Rule
     const options: FieldOptions = {
       scale, targetObjectId: target, notify, choices: known, formula: source(formula, was.formula), format,
-      default: type === 'relation' || type === 'formula' || isUnique ? null : normalize(picked), rule: type === 'formula' ? undefined : cleaned,
+      auto: auto && { on: auto.on, fill: auto.fill, formula: source(auto.formula ?? '', was.auto?.formula), start: usesSeq ? auto.start : undefined },
+      default: auto || type === 'relation' || type === 'formula' || isUnique ? null : normalize(picked), rule: auto || type === 'formula' ? undefined : cleaned,
     }
-    const done = await call<{ warnings?: string[] | null }>(field ? 'PUT' : 'POST', `${base}/fields${field ? '/' + field.id : ''}`, { label, type, required, unique: isUnique, options })
+    const done = await call<{ warnings?: string[] | null }>(field ? 'PUT' : 'POST', `${base}/fields${field ? '/' + field.id : ''}`, { label, type, required: required && !auto, unique: isUnique, options })
     done.warnings?.forEach(toast)
     await saved(); onClose()
   }
@@ -85,7 +98,7 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
   const [fixedMode, setFixedMode] = useState(mode === 'fixed')
   const plain: Field = { ...draft, label: '初期値' }
   return (
-    <Modal title={field ? '項目を編集' : '項目を追加'} onClose={onClose} wide={type === 'formula'}>
+    <Modal title={field ? '項目を編集' : '項目を追加'} onClose={onClose} wide={type === 'formula' || !!auto}>
       <Form submit="保存" onSubmit={save}>
         <Labeled label="項目名" required><input required autoFocus value={label} onChange={e => setLabel(e.target.value)} /></Labeled>
         <Labeled label="型" hint={!field ? undefined : !movable(field.type) ? 'この型は変更できません' : fixed ? '型の変更は開発ブランチで行えます' : '既存の値は新しい型に変換します'}><select disabled={fixed || (!!field && !movable(field.type))} value={type} onChange={e => setType(e.target.value as FieldType)}>
@@ -100,20 +113,33 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
           <input aria-label={`選択肢${i + 1}`} value={c.label} onChange={e => setChoices(choices.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} />
           <button type="button" className="icon" aria-label={`選択肢${i + 1}を削除`} onClick={() => setChoices(choices.filter((_, j) => j !== i))}>✕</button></div>)}
           <button type="button" onClick={() => setChoices([...choices, { id: '', label: '' }])}>+ 選択肢を追加</button></fieldset>}
-        {type === 'user' && <label className="check"><input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} />設定された人に通知する</label>}
-        {type !== 'boolean' && type !== 'formula' && <label className="check"><input type="checkbox" checked={required} onChange={e => setRequired(e.target.checked)} />必須にする</label>}
+        {autoTypes.includes(type) && <Labeled label="値の入れ方" hint={auto ? '入力はできず、保存するときに決まった値が残ります' : undefined}>
+          <select value={auto?.on ?? ''} onChange={e => setAuto(e.target.value ? { ...(auto ?? newAuto(type)), on: e.target.value as Auto['on'] } : undefined)}>
+            <option value="">人が入力する</option><option value="create">自動: 作成したときに入れる</option><option value="save">自動: 作成したときと、変更するたびに入れる</option></select></Labeled>}
+        {auto && <>
+          {type === 'user' ? <p className="muted">{auto.on === 'create' ? '作成した人' : '最後に変更した人'}が入ります。</p> : <>
+            {autoFormulas[type] && <div className="inserts">例:{autoFormulas[type].map(([name, src]) => <button type="button" key={name} onClick={() => setAuto({ ...auto, formula: src })}>{name}</button>)}</div>}
+            <FormulaInput label="入れる値(式)" value={auto.formula ?? ''} onChange={v => setAuto({ ...auto, formula: v })} fields={object.fields} url={`${base}/formula`} fieldId={field?.id} scale={scale}
+              auto={{ type, label, on: auto.on, start: usesSeq ? auto.start : undefined }} />
+            {auto.on === 'save' && <small className="muted">式の中でこの項目自身を使うと、変更する前の値になります。例: {'IF([状態] = "完了", IF([完了日] = "", TODAY(), [完了日]), "")'}</small>}
+            {usesSeq && <Labeled label="連番の開始番号" hint={auto.on === 'save' ? '変更するたびに新しい番号になります。番号を変えたくないときは「作成したときに入れる」を選んでください' : 'すでに番号が進んでいるときは、大きい方から続けます'}>
+              <input type="number" min={1} step={1} value={auto.start || 1} onChange={e => setAuto({ ...auto, start: Number(e.target.value) })} /></Labeled>}
+          </>}
+          <label className="check"><input type="checkbox" checked={!!auto.fill} onChange={e => setAuto({ ...auto, fill: e.target.checked })} />すでにあるレコードの空欄にも入れる({auto.on === 'create' ? '作成した日時と人をもとに、作成した順で' : '最後に変更した日時と人をもとに'})</label></>}
+        {type === 'user' && !auto && <label className="check"><input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} />設定された人に通知する</label>}
+        {type !== 'boolean' && type !== 'formula' && !auto && <label className="check"><input type="checkbox" checked={required} onChange={e => setRequired(e.target.checked)} />必須にする</label>}
         {uniqueTypes.includes(type) && <label className="check"><input type="checkbox" checked={unique} onChange={e => setUnique(e.target.checked)} />値の重複を禁止する</label>}
 
         {formats.length > 0 && <Preset key={kind} label="表示形式" other="書式を入力" options={formats} value={format} onChange={setFormat}
           show={(v, name) => name + (v && example(v))} hint={`Excel の書式記号で指定します。${example(format).trim()}`} />}
 
-        {type !== 'relation' && type !== 'formula' && !isUnique && <div className="field"><span>初期値</span>
+        {type !== 'relation' && type !== 'formula' && !auto && !isUnique && <div className="field"><span>初期値</span>
           {now && <select aria-label="初期値の決め方" value={mode === 'dynamic' ? 'dynamic' : fixedMode ? 'fixed' : 'none'} onChange={e => { setFixedMode(e.target.value === 'fixed'); setInitial(e.target.value === 'dynamic' ? now[0] : null) }}>
             <option value="none">なし</option><option value="dynamic">{now[1]}</option><option value="fixed">指定する</option></select>}
           {(!now || (fixedMode && mode !== 'dynamic')) && <FieldInput key={type} appId="" field={plain} value={picked} refs={{}} onChange={setInitial} />}
           <small className="muted">新しく作るレコードに、あらかじめ入れておきます</small></div>}
 
-        {type !== 'formula' && <details open={!!was.rule}><summary>入力規則</summary><div className="stack">
+        {type !== 'formula' && !auto && <details open={!!was.rule}><summary>入力規則</summary><div className="stack">
           {(isNumeric(type) || isTime(type)) && <div className="row">{(['min', 'max'] as const).map(k => {
             const name = k === 'min' ? (isTime(type) ? 'この日以降' : '最小値') : isTime(type) ? 'この日以前' : '最大値'
             return <div className="field" key={k + type}><span>{name}</span><FieldInput appId="" field={{ ...draft, label: name }} value={rule[k] ?? null} refs={{}} onChange={v => setRule({ [k]: v })} /></div>
@@ -135,6 +161,7 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
 export function FieldSummary({ field: f, fields }: { field: Field; fields: Field[] }) {
   const o = f.options
   return <>{[f.required && '必須', f.unique && '重複禁止', o.rule && '入力規則'].filter(Boolean).join('・')}
+    {o.auto && <div>自動({o.auto.on === 'create' ? '作成時' : '変更のたび'}): {o.auto.formula ? <code>= {showFormula(o.auto.formula, fields)}</code> : '操作した人'}</div>}
     {o.default !== undefined && o.default !== null && <div>初期値: {dynamic[f.type]?.[0] === o.default ? dynamic[f.type]![1] : <Display field={f} value={o.default} refs={{}} />}</div>}
     {o.format && <div>表示: <code>{o.format}</code></div>}
     {o.formula && <div><code>= {showFormula(o.formula, fields)}</code></div>}</>

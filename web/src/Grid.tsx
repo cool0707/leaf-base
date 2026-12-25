@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ApiError, call, get, type AppInfo, type Branch, type Field, type Filter, type Obj, type Rec, type RecPage, type Schema, type Sort, type Value, type View } from './api'
 import { publish, Slot } from './extensions'
-import { asValue, Display, FieldInput, isNumeric, isSortable, normalize, same } from './fields'
+import { asValue, Display, FieldInput, isComputed, isNumeric, isSortable, normalize, same } from './fields'
 import { BulkEdit } from './Branches'
 import { RecordPanel } from './RecordPanel'
 import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, isDev } from './ui'
@@ -111,7 +111,7 @@ export function Grid({ app, object, schema, recordId, reloadSchema, branch, onCh
 }
 
 function Cell({ appId, field, rec, refs, editable, save }: { appId: string; field: Field; rec: Rec; refs: Record<string, string>; editable: boolean; save: (v: Value) => Promise<boolean> }) {
-  const computed = field.type === 'formula' || !!field.readOnly
+  const computed = isComputed(field) || !!field.readOnly
   const [draft, setDraft] = useState<{ value: Value }>()
   const td = useRef<HTMLTableCellElement>(null)
   const busy = useRef(false)

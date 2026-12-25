@@ -57,6 +57,7 @@ type FieldOptions struct {
 	Format  string    `json:"format,omitempty"`  // 表示形式。Excel の書式記号。空なら標準
 	Default any       `json:"default,omitempty"` // 初期値
 	Rule    *Rule     `json:"rule,omitempty"`    // 入力規則
+	Auto    *Auto     `json:"auto,omitempty"`    // 入力せず、保存するときに自動で入れる
 	Formula string    `json:"formula,omitempty"` // formula の式。項目は {ID} で表す。scale は結果の小数桁数
 	Result  FieldType `json:"result,omitempty"`  // formula の結果の型。式から決まる
 }
@@ -431,7 +432,10 @@ func (s *Service) CreateField(ctx context.Context, a Actor, appID, objectID stri
 		_, err = tx.ExecContext(ctx, `INSERT INTO _meta_fields (id,object_id,physical_name,label,type,required,is_unique,options,position,created_at)
 			VALUES (?,?,?,?,?,?,?,?,(SELECT coalesce(max(position),0)+1 FROM _meta_fields WHERE object_id = ?),?)`,
 			f.ID, o.ID, f.physical, f.Label, f.Type, f.Required, f.Unique, string(opts), o.ID, store.Now())
-		return err
+		if err != nil || !f.fills(nil) {
+			return err
+		}
+		return s.fillAutos(ctx, tx, o.with(f), func(x Field) bool { return x.ID == f.ID })
 	})
 }
 
@@ -522,6 +526,9 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, appID, objectID, fie
 		warnings = append(notes.Warnings, o.renamedChoices(old, in)...)
 		o = o.with(in)
 		changed, err := o.refreshFormulas(ctx, tx)
+		if err == nil && in.fills(&old) {
+			err = s.fillAutos(ctx, tx, o, func(x Field) bool { return x.ID == in.ID })
+		}
 		if err != nil || in.value().Type == old.value().Type && !changed {
 			return err
 		}

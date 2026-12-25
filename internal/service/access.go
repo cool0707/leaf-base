@@ -130,10 +130,10 @@ func (o *Object) markedFor(a Actor, appID string) *Object {
 		v := min(table, a.limit(appID, o.ID, f.ID))
 		f.hidden, f.ReadOnly = v == accessNone, v == accessRead
 	}
-	for again := true; again; { // 見えない項目を使う数式も見せない。数式は別の数式からも使われる
+	for again := true; again; { // 見えない項目から決まる値も見せない。数式は別の数式からも使われる
 		again = false
 		for i := range out.Fields {
-			if f := &out.Fields[i]; !f.hidden && f.Type == TypeFormula && out.usesHidden(f.Options.Formula) {
+			if f := &out.Fields[i]; !f.hidden && (out.usesHidden(f.Options.Formula) || f.Options.Auto != nil && out.usesHidden(f.Options.Auto.Formula)) {
 				f.hidden, again = true, true
 			}
 		}

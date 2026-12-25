@@ -288,7 +288,7 @@ func (s *Service) writeRecords(ctx context.Context, a Actor, action, appID, obje
 }
 
 // encodeValues は入力値を検証する。問題があれば全フィールド分をまとめて返す。
-// creating なら、渡されなかった項目に初期値を入れる。数式で書かれた入力規則は checkConditions で別に確かめる。
+// creating なら、渡されなかった項目に初期値を入れる。自動で入れる値は autoValues で別に求め、数式で書かれた入力規則は checkConditions で別に確かめる。
 func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, srcOf sources, a Actor, recordID string, in map[string]any, creating bool) (map[string]any, error) {
 	out, bad := map[string]any{}, map[string]string{}
 	for id := range in {
@@ -301,6 +301,12 @@ func (s *Service) encodeValues(ctx context.Context, tx *sql.Tx, sc *Schema, o *O
 		if f.Type == TypeFormula {
 			if given {
 				bad[f.ID] = "数式の項目には入力できません"
+			}
+			continue
+		}
+		if f.Options.Auto != nil {
+			if given {
+				bad[f.ID] = "自動で値が入る項目には入力できません"
 			}
 			continue
 		}
@@ -392,10 +398,15 @@ func (s *Service) CreateRecord(ctx context.Context, a Actor, appID, objectID str
 		if err != nil {
 			return err
 		}
+		by, now := stampNow(a)
+		auto, err := s.autoValues(ctx, tx, o, id, enc, by, true, true)
+		if err != nil {
+			return err
+		}
+		maps.Copy(enc, auto)
 		if err := o.checkConditions(enc, everyField); err != nil {
 			return err
 		}
-		now := store.Now()
 		cols, marks := "_id,_version,_created_at,_created_by,_updated_at,_updated_by", "?,1,?,?,?,?"
 		args := []any{id, now, a.ID, now, a.ID}
 		changes := map[string]cellChange{}
@@ -432,24 +443,34 @@ func (s *Service) UpdateRecord(ctx context.Context, a Actor, appID, objectID, id
 		if err != nil {
 			return err
 		}
+		same := func(f Field) bool {
+			v, ok := enc[f.ID]
+			return !ok || reflect.DeepEqual(cur.Values[f.ID], f.decode(v))
+		}
+		if !slices.ContainsFunc(o.Fields, func(f Field) bool { return !same(f) }) {
+			return nil
+		}
+		by, now := stampNow(a)
+		auto, err := s.autoValues(ctx, tx, o, id, overlaid(cur.raw, enc), by, false, true)
+		if err != nil {
+			return err
+		}
+		maps.Copy(enc, auto)
 		var sets []string
 		var args []any
 		changes := map[string]cellChange{}
 		for _, f := range o.Fields {
-			v, ok := enc[f.ID]
-			if !ok || reflect.DeepEqual(cur.Values[f.ID], f.decode(v)) {
+			if same(f) {
 				continue
 			}
+			v := enc[f.ID]
 			sets, args = append(sets, f.col()+" = ?"), append(args, v)
 			changes[f.ID] = cellChange{cur.Values[f.ID], f.decode(v)}
-		}
-		if len(changes) == 0 {
-			return nil
 		}
 		if err := o.checkConditions(overlaid(cur.raw, enc), func(id string) bool { _, ok := changes[id]; return ok }); err != nil {
 			return err
 		}
-		args = append(args, store.Now(), a.ID, id)
+		args = append(args, now, a.ID, id)
 		if _, err := tx.ExecContext(ctx, "UPDATE "+o.table()+" SET "+strings.Join(sets, ", ")+
 			", _version = _version + 1, _updated_at = ?, _updated_by = ? WHERE _id = ?", args...); err != nil {
 			return err

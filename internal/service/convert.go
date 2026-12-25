@@ -267,6 +267,10 @@ func checkField(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, old, now
 	if old == nil {
 		if rows := count("SELECT count(*)" + from); now.Required && rows > 0 {
 			n.warn("既存の%d件は空のままです。必須なので、次に編集するときに入力が必要になります", rows)
+		} else if now.fills(nil) && rows > 0 {
+			n.warn("既存の%d件に、自動で値を入れます", rows)
+		} else if now.Options.Auto != nil && rows > 0 {
+			n.warn("既存の%d件は空のままです", rows)
 		}
 		return
 	}
@@ -284,6 +288,17 @@ func checkField(ctx context.Context, tx *sql.Tx, sc *Schema, o *Object, old, now
 			n.warn("%d件の値が失われます", c)
 		}
 		return
+	}
+	if now.Options.Auto != nil {
+		if name := usedBy(nil); old.Options.Auto == nil && sameType(*old, *now) && name != "" {
+			n.block("データブランチ「%s」で「%s」を変更中です。先に反映か破棄をしてください", name, old.Label)
+		}
+		if empty := count("SELECT count(*)" + from + " WHERE " + old.col() + " IS NULL"); now.fills(old) && empty > 0 {
+			n.warn("値が空の既存の%d件に、自動で値を入れます", empty)
+		}
+		if used := count("SELECT count(*)" + from + " WHERE " + old.col() + " IS NOT NULL"); old.Options.Auto == nil && used > 0 && usesSequence(now.Options.Auto.Formula) {
+			n.warn("既存の%d件の値はそのまま残します。連番が重ならないように、開始番号を確認してください", used)
+		}
 	}
 	nulls := 0
 	if sameType(*old, *now) {

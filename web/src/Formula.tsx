@@ -37,26 +37,35 @@ const help: [string, string, string][] = [
   ['DATEDIF', 'DATEDIF([入社日], TODAY(), "Y")', '期間。"Y" 年、"M" 月、"D" 日、"YM"、"MD"'],
 ]
 
+/** 自動で入れる式でだけ使える関数 */
+const autoHelp: typeof help = [
+  ['SEQ', '"R-" & TEXT(SEQ(), "0000")', '1から順に増える番号。消したレコードの番号は再び使いません'],
+  ['SEQ(区分)', 'SEQ(YEAR(TODAY()))', '区分ごとに1から数える。年ごと・分類ごとの番号に'],
+  ['USERNAME', 'USERNAME()', '操作した人の表示名'],
+]
+
 interface Preview { result: FieldType; samples: { title: string; value: Value }[] }
 
 /** 式の入力欄。url を渡すと、保存する前に最近のレコードで計算してみる。 */
-export function FormulaInput({ label, value, onChange, fields, url, fieldId, scale, placeholder, onResult }: {
+export function FormulaInput({ label, value, onChange, fields, url, fieldId, scale, placeholder, onResult, auto }: {
   label: string; value: string; onChange: (v: string) => void; fields: Field[]; url?: string; fieldId?: string; scale?: number; placeholder?: string
   onResult?: (t: FieldType) => void
+  auto?: { type: FieldType; label: string; on: string; start?: number } // 自動で入れる式
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
   const notify = useRef(onResult)
   useEffect(() => { notify.current = onResult })
+  const { type, label: name, on, start } = auto ?? {}
   const [preview, setPreview] = useState<Preview>()
   const [error, setError] = useState('')
   useEffect(() => {
     if (!url || !value.trim()) { setPreview(undefined); setError(''); return }
     let live = true
-    const t = setTimeout(() => call<Preview>('POST', url, { fieldId: fieldId ?? '', formula: value, scale }).then(
+    const t = setTimeout(() => call<Preview>('POST', url, { fieldId: fieldId ?? '', formula: value, scale, ...(on && { type, label: name, auto: { on, start } }) }).then(
       p => { if (live) { setPreview(p); setError(''); notify.current?.(p.result) } },
       e => { if (live) { setPreview(undefined); setError(message(e)) } }), 400)
     return () => { live = false; clearTimeout(t) }
-  }, [url, fieldId, value, scale])
+  }, [url, fieldId, value, scale, type, name, on, start])
   const insert = (text: string) => {
     const el = input.current!
     const [from, to] = [el.selectionStart, el.selectionEnd]
@@ -70,9 +79,9 @@ export function FormulaInput({ label, value, onChange, fields, url, fieldId, sca
       <div className="inserts">{fields.filter(f => usable(f) && f.id !== fieldId).map(f =>
         <button type="button" key={f.id} aria-label={`${f.label}を式に入れる`} onClick={() => insert(`[${f.label.replace(/]/g, ']]')}]`)}>{f.label}</button>)}</div>
       {error && <small className="err" role="alert">{error}</small>}
-      {shown && <div className="preview"><small className="muted">結果の型: {typeLabels[preview.result]}{preview.samples.length === 0 && '(レコードがないため、計算例はありません)'}</small>
+      {shown && <div className="preview"><small className="muted">{auto ? '入る値の例' : `結果の型: ${typeLabels[preview.result]}`}{preview.samples.length === 0 && '(レコードがないため、計算例はありません)'}</small>
         {preview.samples.length > 0 && <table className="plain"><tbody>{preview.samples.map((s, i) => <tr key={i}><td>{s.title || '(無題)'}</td><td>{s.value === null ? <span className="muted">(空)</span> : <Display field={shown} value={s.value} refs={{}} />}</td></tr>)}</tbody></table>}</div>}
-      <details><summary>使える関数</summary><table className="plain"><tbody>{help.map(([name, example, text]) =>
+      <details><summary>使える関数</summary><table className="plain"><tbody>{[...(auto ? autoHelp : []), ...help].map(([name, example, text]) =>
         <tr key={name}><th>{name}</th><td>{text}<br /><code>{example}</code></td></tr>)}</tbody></table></details>
     </div>
   )

@@ -59,6 +59,10 @@ type calcEnv struct {
 	raw  func(int) any // refs の番号の項目の値
 	memo []any         // 他の数式の結果
 	done []bool
+
+	// 自動で入れる式でだけ使う
+	user func() (string, error)
+	seq  func(group string) (int64, error)
 }
 
 var (
@@ -264,6 +268,7 @@ type compiler struct {
 	key    strings.Builder
 	tokens []calcToken
 	at     int
+	auto   bool // 自動で入れる式。連番などを使える
 }
 
 // compile は f の数式を組み立てる。
@@ -272,7 +277,11 @@ func (o *Object) compile(f Field) (*program, error) {
 }
 
 func (o *Object) compileSource(id, src string) (*program, error) {
-	c := &compiler{o: o, prog: &program{}, slots: map[string]expr{}, stack: []string{id}}
+	return o.compileWith(&compiler{stack: []string{id}}, src)
+}
+
+func (o *Object) compileWith(c *compiler, src string) (*program, error) {
+	c.o, c.prog, c.slots = o, &program{}, map[string]expr{}
 	e, err := c.parse(src)
 	if err != nil {
 		return nil, err
@@ -374,7 +383,7 @@ func (c *compiler) primary() (expr, error) {
 		return c.ref(t)
 	case 'i':
 		if _, ok := c.op("("); ok {
-			return c.call(strings.ToUpper(strings.Map(func(r rune) rune { h, _ := utf8.DecodeRuneInString(half(r)); return h }, t.text)))
+			return c.call(functionName(t.text))
 		}
 		if isTrueFalse(t.text) {
 			return expr{kind: kindBool, eval: constant(strings.EqualFold(t.text, "TRUE"))}, nil
@@ -396,8 +405,18 @@ func (c *compiler) primary() (expr, error) {
 	return expr{}, errValue("式が途中で終わっています")
 }
 
+func functionName(s string) string {
+	return strings.ToUpper(strings.Map(func(r rune) rune { h, _ := utf8.DecodeRuneInString(half(r)); return h }, s))
+}
+
 func (c *compiler) call(name string) (expr, error) {
 	fn, ok := functions[name]
+	if special, found := autoFunctions[name]; found {
+		if !c.auto {
+			return expr{}, fmt.Errorf("%s は、自動で入れる項目の式でだけ使えます", name)
+		}
+		fn, ok = special, true
+	}
 	if !ok {
 		return expr{}, fmt.Errorf("%s という関数はありません", name)
 	}
@@ -540,13 +559,19 @@ func settle(v any, scale int) (any, error) {
 	return v, nil
 }
 
-func (p *program) run(now time.Time, raw func(int) any) (any, error) {
-	return p.eval(&calcEnv{now: now, raw: raw, memo: make([]any, p.memos), done: make([]bool, p.memos)})
+func (p *program) env(now time.Time, raw func(int) any) *calcEnv {
+	return &calcEnv{now: now, raw: raw, memo: make([]any, p.memos), done: make([]bool, p.memos)}
 }
+
+func (p *program) run(now time.Time, raw func(int) any) (any, error) { return p.eval(p.env(now, raw)) }
 
 // result は計算結果を、結果の型の DB の値で返す。計算できなければ空。
 func (p *program) result(now time.Time, scale int, raw func(int) any) any {
-	v, err := p.run(now, raw)
+	return p.resultIn(p.env(now, raw), scale)
+}
+
+func (p *program) resultIn(env *calcEnv, scale int) any {
+	v, err := p.eval(env)
 	if err == nil {
 		v, err = settle(v, scale)
 	}

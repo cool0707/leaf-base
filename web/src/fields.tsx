@@ -10,6 +10,8 @@ export const typeLabels: Record<FieldType, string> = {
 
 /** 数式の項目を、計算結果の型の項目とみなす。 */
 export const asValue = (f: Field): Field => (f.type === 'formula' ? { ...f, type: f.options.result ?? 'text' } : f)
+/** 人が入力しない項目。 */
+export const isComputed = (f: Field) => f.type === 'formula' || !!f.options.auto
 export const isNumeric = (t: FieldType) => t === 'integer' || t === 'decimal'
 export const isSortable = (t: FieldType) => t !== 'user' && t !== 'relation' && t !== 'multiselect'
 

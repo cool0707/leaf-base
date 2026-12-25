@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ApiError, call, get, type AppInfo, type Branch, type Change, type Obj, type Rec, type RecPage, type Schema, type Task, type Values } from './api'
+import { ApiError, call, get, type AppInfo, type Branch, type Change, type Field, type Obj, type Rec, type RecPage, type Schema, type Task, type Values } from './api'
 import { publish, recordTabs, Slot } from './extensions'
-import { defaultValues, Display, FieldInput, normalize, same } from './fields'
+import { defaultValues, Display, FieldInput, isComputed, normalize, same } from './fields'
 import { TaskForm, TaskList } from './Tasks'
 import { dateTime, go, isDev, message, Pending, toast, toastError, useLoad, useSession, useUserName } from './ui'
 
@@ -29,7 +29,7 @@ export function RecordPanel({ app, object, recordId, branch, editable, onClose, 
         {!ready ? <Pending error={error} /> : <>
           {/* タブを移っても入力中の内容を失わないよう、隠すだけにする */}
           <div hidden={tab !== 'detail'}>
-            <Editor key={`${rec?.version}${rec?.action}`} param={param} editable={editable && rec?.action !== 'DELETE'} app={app} object={object} rec={rec} refs={data?.refs ?? {}} base={base} setDirty={setDirty} reload={reload}
+            <Editor key={`${rec?.version}${rec?.action}`} param={param} editable={editable && rec?.action !== 'DELETE'} app={app} object={object} rec={rec} branch={!!branch} refs={data?.refs ?? {}} base={base} setDirty={setDirty} reload={reload}
               saved={async id => { onSaved(); if (recordId) await reload(); else go(`/apps/${app.id}/${object.id}${branch ? '~' + branch.id : ''}/${id}`) }}
               deleted={() => { onSaved(); onClose() }} />
             {branch && rec?.action && <div className="notice change"><span>{{ CREATE: 'このブランチで追加', UPDATE: 'このブランチで変更', DELETE: 'このブランチで削除予定' }[rec.action]}</span>
@@ -47,9 +47,9 @@ export function RecordPanel({ app, object, recordId, branch, editable, onClose, 
   )
 }
 
-function Editor({ app, object, rec, refs, base, param, editable, setDirty, reload, saved, deleted }: {
+function Editor({ app, object, rec, refs, base, param, editable, setDirty, reload, saved, deleted, branch }: {
   app: AppInfo; object: Obj; rec?: Rec; refs: Record<string, string>; base: string; param: string; editable: boolean
-  setDirty: (d: boolean) => void; reload: () => Promise<void>; saved: (id: string) => Promise<void>; deleted: () => void
+  setDirty: (d: boolean) => void; reload: () => Promise<void>; saved: (id: string) => Promise<void>; deleted: () => void; branch: boolean
 }) {
   const { me } = useSession()
   const [initial] = useState<Values>(() => rec?.values ?? defaultValues(object.fields, me.id))
@@ -57,7 +57,7 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [failure, setFailure] = useState<unknown>()
   const [busy, setBusy] = useState(false)
-  const changed = object.fields.filter(f => f.type !== 'formula' && !same(values[f.id], initial[f.id]) && !(f.type === 'boolean' && !values[f.id] && !initial[f.id]))
+  const changed = object.fields.filter(f => !isComputed(f) && !same(values[f.id], initial[f.id]) && !(f.type === 'boolean' && !values[f.id] && !initial[f.id]))
   const dirty = changed.length > 0
   useEffect(() => { setDirty(dirty) }, [dirty, setDirty])
   useEffect(() => { void publish('record.show', { appId: app.id, object, record: rec }) }, [app.id, object, rec])
@@ -81,6 +81,12 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
       if (e instanceof ApiError) setErrors(e.fields)
     } finally { setBusy(false) }
   }
+  /** 自動で入る値が、これから決まるときの説明。 */
+  const pending = (f: Field) => {
+    const every = f.options.auto!.on === 'save'
+    if (branch) return (!rec || rec.action === 'CREATE' || (every && (dirty || rec.action === 'UPDATE'))) && ' 本番に反映すると自動で入ります'
+    return (!rec || (every && dirty)) && ' 保存すると自動で入ります'
+  }
   const change = (id: string, v: Values[string]) => {
     const next = { ...values, [id]: v }
     setValues(next)
@@ -91,6 +97,7 @@ function Editor({ app, object, rec, refs, base, param, editable, setDirty, reloa
       {object.fields.length === 0 && <p className="muted">項目がありません</p>}
       {object.fields.map(f => <div className="field" key={f.id}><span>{f.label}{f.required && <em className="req">必須</em>}</span>
         {f.type === 'formula' ? <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} />{editable && (dirty || !rec) && <small className="muted"> 保存すると計算します</small>}</div>
+          : f.options.auto ? <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} />{pending(f) && <small className="muted">{pending(f)}</small>}</div>
           : editable && !f.readOnly ? <FieldInput appId={app.id} field={f} value={values[f.id]} refs={refs} invalid={!!errors[f.id]} onChange={v => change(f.id, v)} />
           : <div className="readonly"><Display field={f} value={values[f.id]} refs={refs} />{editable && <small className="muted"> 編集する権限がありません</small>}</div>}
         {errors[f.id] && <small className="err" role="alert">{errors[f.id]}</small>}</div>)}
