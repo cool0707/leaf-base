@@ -215,9 +215,23 @@ func (s *Service) SearchApp(ctx context.Context, a Actor, appID, search string) 
 				return err
 			}
 			slices.SortFunc(records, func(x, y Record) int { return slices.Index(ids, x.ID) - slices.Index(ids, y.ID) })
+			names, err := loadRefTitles(ctx, tx, sc, o, mainSources, func(f Field) (ids []string) {
+				for _, r := range records {
+					if id, ok := r.raw[f.ID].(string); ok {
+						ids = append(ids, id)
+					}
+				}
+				return
+			})
+			if err != nil {
+				return err
+			}
+			for _, u := range lk.users {
+				names[u.ID] = u.DisplayName
+			}
 			for _, r := range records {
 				hit := SearchHit{ID: r.ID, Title: r.Title}
-				hit.Field, hit.Text = o.matched(r, words)
+				hit.Field, hit.Text = o.matched(r, words, names)
 				g.Hits = append(g.Hits, hit)
 			}
 			out = append(out, g)
@@ -226,22 +240,29 @@ func (s *Service) SearchApp(ctx context.Context, a Actor, appID, search string) 
 	})
 }
 
-// matched は、見出しに含まれない語があるとき、その語が見つかった項目を返す。
-func (o *Object) matched(r Record, words []string) (label, text string) {
+// matched は、見出しに含まれない語があるとき、その語が見つかった項目を返す。names はユーザーと参照先の名前。
+func (o *Object) matched(r Record, words []string, names map[string]string) (label, text string) {
 	for _, w := range words {
 		if strings.Contains(fold(r.Title), w) {
 			continue
 		}
 		for _, f := range o.Fields {
-			switch f = f.value(); f.Type {
-			case TypeUser, TypeRelation: // 名前は別の場所にあるので示さない
-			default:
-				if t := f.text(r.raw[f.ID]); r.raw[f.ID] != nil && strings.Contains(fold(t), w) {
-					if runes := []rune(t); len(runes) > 80 {
-						t = string(runes[:80]) + "…"
-					}
-					return f.Label, t
+			f = f.value()
+			raw := r.raw[f.ID]
+			if raw == nil {
+				continue
+			}
+			t := ""
+			if id, ok := raw.(string); ok && (f.Type == TypeUser || f.Type == TypeRelation) {
+				t = names[id]
+			} else {
+				t = f.text(raw)
+			}
+			if strings.Contains(fold(t), w) {
+				if runes := []rune(t); len(runes) > 80 {
+					t = string(runes[:80]) + "…"
 				}
+				return f.Label, t
 			}
 		}
 	}

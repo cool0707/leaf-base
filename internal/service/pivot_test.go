@@ -109,6 +109,16 @@ func TestSearchSeesDisplayedValues(t *testing.T) {
 	if len(groups) != 1 || groups[0].Hits[0].Field != "タグ" || groups[0].Hits[0].Text != "急ぎ" {
 		t.Errorf("一致した項目: %+v", groups)
 	}
+	groups, err = e.SearchApp(e.ctx, e.admin, e.app, "Ａ棟 アクメ") // 参照先の名前で一致したことも分かる
+	e.ok(err)
+	if len(groups) != 1 || groups[0].Hits[0].Text != "㈱アクメ" {
+		t.Errorf("参照で一致した項目: %+v", groups)
+	}
+	groups, err = e.SearchApp(e.ctx, e.admin, e.app, "Ａ棟 "+other.DisplayName)
+	e.ok(err)
+	if len(groups) != 1 || groups[0].Hits[0].Field != "担当" {
+		t.Errorf("担当で一致した項目: %+v", groups)
+	}
 }
 
 func (r PivotResult) String() string {
@@ -134,6 +144,16 @@ func TestPivot(t *testing.T) {
 		t.Helper()
 		r, err := e.Pivot(e.ctx, e.admin, e.app, e.orders, q, p)
 		e.ok(err)
+		for _, heads := range [][][]any{r.Rows, r.Columns} { // 同じ見出しが2つあると、画面が値を見つけられない
+			seen := map[string]bool{}
+			for _, path := range heads {
+				if key := jsonOf(path); seen[key] {
+					t.Errorf("見出しの重複: %v", heads)
+				} else {
+					seen[key] = true
+				}
+			}
+		}
 		return r
 	}
 	check := func(what string, r PivotResult, want string) {

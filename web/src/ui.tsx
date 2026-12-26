@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ApiError, type Department, type Me, type Org, type UserRef } from './api'
 
 export interface Session { me: Me; users: UserRef[]; org: Org; refreshUsers: () => void }
@@ -96,6 +96,42 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
       {children}
     </dialog>
   )
+}
+
+/** 押したボタンの近くに出す小さな窓。外側を押すか Esc で閉じ、フォーカスをボタンに戻す。 */
+export function Popover({ anchor, onClose, label, className = '', children }: { anchor: HTMLElement; onClose: () => void; label: string; className?: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const close = useRef(onClose)
+  close.current = onClose
+  useLayoutEffect(() => { // 画面からはみ出さない位置に置く。中身の大きさが変わったら置き直す
+    const el = ref.current!
+    const place = () => {
+      const a = anchor.getBoundingClientRect(), vh = window.visualViewport?.height ?? innerHeight
+      const below = vh - a.bottom - 12, above = a.top - 12
+      const up = el.scrollHeight > below && above > below
+      el.style.maxHeight = `${Math.max(160, up ? above : below)}px`
+      el.style.left = `${Math.max(8, Math.min(a.left, innerWidth - el.offsetWidth - 8))}px`
+      el.style.top = `${up ? Math.max(8, a.top - el.offsetHeight - 4) : a.bottom + 4}px`
+    }
+    place()
+    const watch = new ResizeObserver(place)
+    watch.observe(el)
+    if (!el.contains(document.activeElement)) (el.querySelector<HTMLElement>('[autofocus],button:not(:disabled),input,select') ?? el).focus({ preventScroll: true })
+    return () => watch.disconnect()
+  }, [anchor])
+  useEffect(() => {
+    const outside = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) close.current() }
+    const leave = () => close.current()
+    // 押したボタンが消えてフォーカスが外れたときも、Esc で閉じられるようにする
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape' && document.activeElement === document.body) { close.current(); anchor.focus() } }
+    addEventListener('keydown', key)
+    addEventListener('pointerdown', outside, true)
+    addEventListener('hashchange', leave)
+    addEventListener('resize', leave)
+    return () => { removeEventListener('pointerdown', outside, true); removeEventListener('keydown', key); removeEventListener('hashchange', leave); removeEventListener('resize', leave) }
+  }, [anchor])
+  return <div ref={ref} tabIndex={-1} role="dialog" aria-label={label} className={'popover ' + className}
+    onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); anchor.focus() } }}>{children}</div>
 }
 
 /** 送信中の二重送信を防ぎ、失敗を表示するフォーム。 */

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
 import { call, can, get, setUnauthorizedHandler, type AppInfo, type AuthMethods, type Me, type Notice, type Org, type UserRef } from './api'
 import { AppPage } from './AppPage'
+import { AppSearch } from './AppSearch'
 import { Directory } from './Directory'
 import { Login, LoginMethods } from './Login'
 import { OrgPage } from './Org'
@@ -59,6 +60,7 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
         <a href="#/" className="brand"><img src="/icon.svg" alt="" width="20" />leaf-base</a>
         <nav><a href="#/tasks" aria-current={page === 'tasks' ? 'page' : undefined}>タスク</a>
           {can(me, 'system.admin') && <a href="#/admin" aria-current={page === 'admin' ? 'page' : undefined}>管理</a>}</nav>
+        {page === 'apps' && a && <AppSearch key={a} appId={a} />}
         <Notifications />
         <Menu label={me.displayName}><div>
           {(auth.oidc || auth.ad) && <button onClick={() => setLinking(true)}>ログイン方法</button>}

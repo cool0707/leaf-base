@@ -309,8 +309,8 @@ func (s *Service) Pivot(ctx context.Context, a Actor, appID, objectID string, q 
 			}
 			keys, group, kargs = append(keys, expr), append(group, strconv.Itoa(i+1)), append(kargs, vals...)
 		}
-		rows.add(nil)
-		cols.add(nil)
+		rows.add([]any{}) // 当てはまるレコードがなくても、総計の見出しは返す
+		cols.add([]any{})
 		accs := map[[2]int][]pivotAcc{}
 		// each は、1行分の見出しが属するすべての小計について fn を呼ぶ
 		each := func(vals []any, fn func([]pivotAcc)) error {

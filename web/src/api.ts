@@ -2,7 +2,8 @@ export type FieldType =
   | 'text' | 'longtext' | 'integer' | 'decimal' | 'boolean' | 'date' | 'datetime'
   | 'select' | 'multiselect' | 'user' | 'relation' | 'formula'
 
-export interface Choice { id: string; label: string }
+export type ChoiceColor = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple' | 'gray'
+export interface Choice { id: string; label: string; color?: ChoiceColor }
 /** 入力規則。min と max は項目と同じ形式の値、pattern は正規表現、formula は成り立つべき条件。 */
 export interface Rule { min?: Value; max?: Value; minLength?: number; maxLength?: number; pattern?: string; formula?: string; message?: string }
 export interface FieldOptions {
@@ -19,9 +20,26 @@ export interface Field { id: string; label: string; type: FieldType; required: b
 /** text は、型を変える前の値(履歴でだけ現れる)。 */
 export type Value = string | number | boolean | string[] | { text: string } | null | undefined
 export type Values = Record<string, Value>
-export interface Filter { field: string; op: string; value?: Value }
+/** op が in のときの value は値の一覧で、null は「空」を表す。 */
+export interface Filter { field: string; op: string; value?: Value | (string | null)[] }
 export interface Sort { field: string; desc?: boolean }
-export interface ViewConfig { columns: string[] | null; filters: Filter[] | null; sort: Sort[] | null }
+export type Mode = 'card' | 'wbs' | 'pivot'
+export interface WbsConfig { start?: string; end?: string; progress?: string; tree?: string; depends?: string; scale?: 'day' | 'week' | 'month'; line?: boolean }
+export type PeriodUnit = 'year' | 'fiscal' | 'quarter' | 'month' | 'week' | 'day'
+export interface PivotAxis { field: string; unit?: PeriodUnit; step?: string }
+export type PivotFn = 'count' | 'distinct' | 'sum' | 'avg' | 'min' | 'max'
+export interface PivotValue { field?: string; fn: PivotFn }
+export interface PivotConfig { rows: PivotAxis[]; columns: PivotAxis[]; values: PivotValue[] | null; show?: 'row' | 'column' | 'total'; order?: 'asc' | 'desc'; heat?: boolean }
+/** 一覧の見せ方。mode がなければ表。 */
+export interface ViewConfig {
+  columns: string[] | null; filters: Filter[] | null; sort: Sort[] | null
+  mode?: Mode; pinned?: string[]; widths?: Record<string, number>
+  card?: { group?: string }; wbs?: WbsConfig; pivot?: PivotConfig
+}
+/** 集計結果。rows と columns は見出しの値の並びで、短いものが小計、空のものが総計。値は文字列。 */
+export interface PivotResult { rows: Value[][]; columns: Value[][]; cells: { r: number; c: number; v: (string | null)[] }[]; total: number; refs: Record<string, string> }
+export interface FieldValues { values: { value: Value; count: number }[]; more: boolean; refs: Record<string, string> }
+export interface SearchGroup { objectId: string; label: string; more: boolean; hits: { id: string; title: string; field?: string; text?: string }[] }
 export interface View { id: string; name: string; config: ViewConfig }
 export interface Obj { id: string; label: string; description: string; titleFieldId: string; fields: Field[]; views: View[]; readOnly?: boolean }
 /** テーブル・項目ごとの権限。fieldId が空ならテーブル全体。grants にないロールは使えない。 */

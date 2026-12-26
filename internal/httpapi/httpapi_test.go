@@ -96,6 +96,27 @@ func TestHTTPFlow(t *testing.T) {
 		t.Fatal("filter")
 	}
 	call("GET", obj+"/records?filter=x", "", 400)
+
+	// 集計、値の一覧、アプリ全体の検索
+	pivot := func(v any) string { return obj + "/pivot?pivot=" + url.QueryEscape(q(v)) }
+	sum := map[string]any{"rows": []any{}, "columns": []any{}, "values": []any{map[string]any{"field": price, "fn": "sum"}}}
+	res := call("GET", pivot(sum)+"&filter="+flt, "", 200)
+	if cells := res["cells"].([]any); len(cells) != 1 || cells[0].(map[string]any)["v"].([]any)[0] != "150" || len(res["rows"].([]any)) != 1 {
+		t.Fatalf("pivot: %v", res)
+	}
+	call("GET", pivot(map[string]any{"rows": []any{map[string]any{"field": "x"}}}), "", 404)
+	call("GET", obj+"/pivot?pivot=x", "", 400)
+	if vals := call("GET", obj+"/values/"+price+"?contains=15", "", 200)["values"].([]any); len(vals) != 1 || vals[0].(map[string]any)["count"] != 1.0 {
+		t.Fatalf("values: %v", vals)
+	}
+	call("GET", obj+"/values/x", "", 404)
+	call("GET", app+"/search?q=150", "", 200)
+	call("GET", "/api/apps/x/search?q=150", "", 404)
+	view := func(mode string) string {
+		return q(map[string]any{"name": "V", "config": map[string]any{"mode": mode, "pinned": []string{price}, "widths": map[string]int{price: 90}, "columns": nil, "filters": nil, "sort": nil}})
+	}
+	call("POST", obj+"/views", view("wbs"), 200)
+	call("POST", obj+"/views", view("x"), 400)
 	call("DELETE", rec, "", 400)
 	call("DELETE", rec+"?version=2", "", 204)
 	call("GET", "/api/none", "", 404)
