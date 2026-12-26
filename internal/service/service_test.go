@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func (e *env) field(obj string, f Field) string {
 func setupApp(t *testing.T) *env {
 	e := setup(t)
 	var err error
-	e.app, err = e.CreateApp(e.ctx, e.admin, "販売管理", "")
+	e.app, err = e.CreateApp(e.ctx, e.admin, AppInput{Name: "販売管理"})
 	e.ok(err)
 	e.customers, err = e.CreateObject(e.ctx, e.admin, e.app, ObjectInput{Label: "顧客"})
 	e.ok(err)
@@ -311,7 +312,7 @@ func TestSchemaChanges(t *testing.T) {
 func TestPermissions(t *testing.T) {
 	e := setupApp(t)
 	none, member := e.user("none@example.com"), e.user("m@example.com", "member")
-	other, err := e.CreateApp(e.ctx, e.admin, "人事", "")
+	other, err := e.CreateApp(e.ctx, e.admin, AppInput{Name: "人事"})
 	e.ok(err)
 	role, err := e.SaveRole(e.ctx, e.admin, Role{Name: "販売閲覧", Permissions: []Permission{{e.app, ActionRecordRead}}})
 	e.ok(err)
@@ -460,5 +461,41 @@ func TestReopenAndDeleteApp(t *testing.T) {
 	e.code(err, CodeNotFound)
 	if _, err := os.Stat(filepath.Join(e.opts.DataDir, appPath(e.app))); err != nil {
 		t.Fatal("DBファイルは残すはず", err)
+	}
+}
+
+func TestAppColor(t *testing.T) {
+	e := setupApp(t)
+	color := func() string {
+		apps, err := e.ListApps(e.ctx, e.admin)
+		e.ok(err)
+		return apps[0].Color
+	}
+	set := func(a Actor, c *string) error {
+		return e.UpdateApp(e.ctx, a, e.app, AppInput{Name: "販売管理", Color: c})
+	}
+	str := func(s string) *string { return &s }
+	if got := color(); got != "" {
+		t.Fatalf("初めの色 = %q", got)
+	}
+	e.ok(set(e.admin, str("#1D63B8")))
+	e.ok(set(e.admin, nil)) // 色を指定しない更新では変わらない
+	if got := color(); got != "#1d63b8" {
+		t.Fatalf("色 = %q", got)
+	}
+	for _, bad := range []string{"red", "#fff", "#12345g", "#1d63b8;", "#1d63b8\n"} {
+		e.code(set(e.admin, &bad), CodeInvalid)
+	}
+	e.code(set(e.user("m@example.com", "member"), str("#000000")), CodeForbidden)
+	e.ok(set(e.admin, str("")))
+	if got := color(); got != "" {
+		t.Fatalf("標準に戻した色 = %q", got)
+	}
+	id, err := e.CreateApp(e.ctx, e.admin, AppInput{Name: "人事", Color: str("#6b46b5")})
+	e.ok(err)
+	apps, err := e.ListApps(e.ctx, e.admin)
+	e.ok(err)
+	if i := slices.IndexFunc(apps, func(a App) bool { return a.ID == id }); apps[i].Color != "#6b46b5" {
+		t.Fatalf("作成時の色 = %+v", apps[i])
 	}
 }

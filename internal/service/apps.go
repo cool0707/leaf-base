@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/cool0707/leaf-base/internal/store"
@@ -14,6 +15,7 @@ type App struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Color       string `json:"color"` // 画面のキーカラー(#rrggbb)。空なら標準の色
 	CanManage   bool   `json:"canManage"`
 	CanWrite    bool   `json:"canWrite"`
 	CanDraft    bool   `json:"canDraft"` // データブランチで編集できる
@@ -23,9 +25,9 @@ type App struct {
 func (s *Service) ListApps(ctx context.Context, a Actor) (out []App, err error) {
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		all, err := collect(ctx, tx, func(r *sql.Rows) (v App, err error) {
-			err = r.Scan(&v.ID, &v.Name, &v.Description)
+			err = r.Scan(&v.ID, &v.Name, &v.Description, &v.Color)
 			return
-		}, "SELECT id, name, description FROM apps WHERE status = 'active' ORDER BY name, id")
+		}, "SELECT id, name, description, color FROM apps WHERE status = 'active' ORDER BY name, id")
 		out = []App{}
 		for _, v := range all {
 			if a.Can(ActionRecordRead, v.ID) {
@@ -39,12 +41,35 @@ func (s *Service) ListApps(ctx context.Context, a Actor) (out []App, err error) 
 	return
 }
 
-func (s *Service) CreateApp(ctx context.Context, a Actor, name, description string) (string, error) {
+// AppInput の Color が nil なら、作成では標準の色、更新では今の色のままにする。
+type AppInput struct {
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Color       *string `json:"color"`
+}
+
+var colorPattern = regexp.MustCompile(`^#[0-9a-f]{6}$`)
+
+func (in *AppInput) check() error {
+	if in.Name = strings.TrimSpace(in.Name); in.Name == "" {
+		return invalid("アプリ名を入力してください")
+	}
+	if in.Color != nil {
+		c := strings.ToLower(*in.Color)
+		if c != "" && !colorPattern.MatchString(c) {
+			return invalid("キーカラーは #rrggbb の形で指定してください")
+		}
+		in.Color = &c
+	}
+	return nil
+}
+
+func (s *Service) CreateApp(ctx context.Context, a Actor, in AppInput) (string, error) {
 	if err := a.require(ActionAppManage, "*"); err != nil {
 		return "", err
 	}
-	if name = strings.TrimSpace(name); name == "" {
-		return "", invalid("アプリ名を入力してください")
+	if err := in.check(); err != nil {
+		return "", err
 	}
 	// ファイルを先に作る。台帳への登録に失敗しても、参照されないファイルが残るだけで済む。
 	id := newID()
@@ -54,8 +79,8 @@ func (s *Service) CreateApp(ctx context.Context, a Actor, name, description stri
 	}
 	err = s.core.Write(ctx, func(tx *sql.Tx) error {
 		now := store.Now()
-		_, err := tx.ExecContext(ctx, "INSERT INTO apps (id,name,description,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?)",
-			id, name, description, a.ID, now, now)
+		_, err := tx.ExecContext(ctx, "INSERT INTO apps (id,name,description,color,created_by,created_at,updated_at) VALUES (?,?,?,coalesce(?,''),?,?,?)",
+			id, in.Name, in.Description, in.Color, a.ID, now, now)
 		return err
 	})
 	if err != nil {
@@ -68,16 +93,16 @@ func (s *Service) CreateApp(ctx context.Context, a Actor, name, description stri
 	return id, nil
 }
 
-func (s *Service) UpdateApp(ctx context.Context, a Actor, id, name, description string) error {
+func (s *Service) UpdateApp(ctx context.Context, a Actor, id string, in AppInput) error {
 	if err := a.require(ActionAppManage, id); err != nil {
 		return err
 	}
-	if name = strings.TrimSpace(name); name == "" {
-		return invalid("アプリ名を入力してください")
+	if err := in.check(); err != nil {
+		return err
 	}
 	return s.core.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, "UPDATE apps SET name = ?, description = ?, updated_at = ? WHERE id = ? AND status = 'active'",
-			name, description, store.Now(), id)
+		res, err := tx.ExecContext(ctx, "UPDATE apps SET name = ?, description = ?, color = coalesce(?, color), updated_at = ? WHERE id = ? AND status = 'active'",
+			in.Name, in.Description, in.Color, store.Now(), id)
 		return affected(res, err, "アプリ")
 	})
 }

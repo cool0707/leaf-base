@@ -46,7 +46,7 @@ export interface Obj { id: string; label: string; description: string; titleFiel
 export interface AccessRule { objectId: string; fieldId: string; grants: Record<string, 'read' | 'write'> }
 export interface AccessSettings { roles: { id: string; name: string; actions: string[] }[]; rules: AccessRule[] }
 export interface Schema { version: number; objects: Obj[] }
-export interface AppInfo { id: string; name: string; description: string; canManage: boolean; canWrite: boolean; canDraft: boolean; canMerge: boolean }
+export interface AppInfo { id: string; name: string; description: string; color: string; canManage: boolean; canWrite: boolean; canDraft: boolean; canMerge: boolean }
 export type Action = 'CREATE' | 'UPDATE' | 'DELETE'
 export interface Rec {
   action?: Action; changed?: string[] // データブランチで見たときだけ付く

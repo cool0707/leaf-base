@@ -201,21 +201,20 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth, serve
 	})
 
 	// アプリ
-	type appInput struct{ Name, Description string }
 	on("GET /api/apps", func(r *http.Request, a service.Actor) (any, error) { return svc.ListApps(r.Context(), a) })
 	on("POST /api/apps", func(r *http.Request, a service.Actor) (any, error) {
-		in, err := body[appInput](r)
+		in, err := body[service.AppInput](r)
 		if err != nil {
 			return nil, err
 		}
-		return created(svc.CreateApp(r.Context(), a, in.Name, in.Description))
+		return created(svc.CreateApp(r.Context(), a, in))
 	})
 	on("PUT /api/apps/{app}", func(r *http.Request, a service.Actor) (any, error) {
-		in, err := body[appInput](r)
+		in, err := body[service.AppInput](r)
 		if err != nil {
 			return nil, err
 		}
-		return nil, svc.UpdateApp(r.Context(), a, r.PathValue("app"), in.Name, in.Description)
+		return nil, svc.UpdateApp(r.Context(), a, r.PathValue("app"), in)
 	})
 	on("DELETE /api/apps/{app}", func(r *http.Request, a service.Actor) (any, error) {
 		return nil, svc.DeleteApp(r.Context(), a, r.PathValue("app"))

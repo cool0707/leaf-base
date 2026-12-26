@@ -161,6 +161,9 @@ CREATE TABLE access_rules (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (app_id, object_id, field_id)
 ) STRICT;
+`, `
+-- アプリの画面のキーカラー(#rrggbb)。空なら標準の色。
+ALTER TABLE apps ADD COLUMN color TEXT NOT NULL DEFAULT '';
 `}
 
 var appMigrations = []string{`
