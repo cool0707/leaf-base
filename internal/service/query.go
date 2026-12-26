@@ -4,11 +4,11 @@ import "strings"
 
 // 式に埋め込むのはメタデータに登録済みの物理名だけ。値は必ずバインドする。
 
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+const maxInItems = 1000
 
 var compareOps = map[string]string{"eq": "IS", "ne": "IS NOT", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
-func buildWhere(o *Object, a Actor, filters []Filter, search string) (string, []any, error) {
+func buildWhere(o *Object, a Actor, filters []Filter) (string, []any, error) {
 	conds, args := []string{"1"}, []any{}
 	for _, flt := range filters {
 		f, ok := o.field(flt.Field)
@@ -42,19 +42,50 @@ func buildWhere(o *Object, a Actor, filters []Filter, search string) (string, []
 			case f.Type == TypeMultiSelect && flt.Op == "contains":
 				conds, args = append(conds, "EXISTS (SELECT 1 FROM json_each("+col+") WHERE value = ?)"), append(args, s)
 			case isText:
-				pat := likeEscaper.Replace(s) + "%"
-				if flt.Op == "contains" {
-					pat = "%" + pat
-				}
-				conds, args = append(conds, col+` LIKE ? ESCAPE '\'`), append(args, pat)
+				conds, args = append(conds, "leaf_"+flt.Op+"(?,"+col+")"), append(args, fold(s))
 			default:
 				return "", nil, bad("使えない演算子")
 			}
 			continue
+		case "in": // どれかに当てはまる。空の要素は「値が空」を表す
+			items, ok := flt.Value.([]any)
+			if !ok || len(items) == 0 || len(items) > maxInItems {
+				return "", nil, bad("値の一覧を指定してください")
+			}
+			list, or := []any{}, []string{}
+			for _, v := range items {
+				if f.Type == TypeMultiSelect && v != nil {
+					v = []any{v}
+				}
+				if f.Type == TypeUser && v == "@me" {
+					v = a.ID
+				}
+				enc, err := f.encode(v)
+				if err != nil {
+					return "", nil, bad(err.Error())
+				}
+				if enc == nil {
+					or = []string{col + " IS NULL"}
+					continue
+				}
+				if f.Type == TypeMultiSelect {
+					enc = v.([]any)[0]
+				}
+				list = append(list, enc)
+			}
+			if len(list) > 0 {
+				cond := col + " IN (SELECT value FROM json_each(?))"
+				if f.Type == TypeMultiSelect {
+					cond = "EXISTS (SELECT 1 FROM json_each(" + col + ") WHERE value IN (SELECT value FROM json_each(?)))"
+				}
+				or, args = append(or, cond), append(args, jsonOf(list))
+			}
+			conds = append(conds, "("+strings.Join(or, " OR ")+")")
+			continue
 		}
 		op, ok := compareOps[flt.Op]
 		isEquality := flt.Op == "eq" || flt.Op == "ne"
-		if !ok || f.Type == TypeMultiSelect || (!isEquality && !isOrdered) {
+		if !ok || (!isEquality && !isOrdered) {
 			return "", nil, bad("使えない演算子")
 		}
 		val := flt.Value
@@ -70,49 +101,26 @@ func buildWhere(o *Object, a Actor, filters []Filter, search string) (string, []
 		}
 		conds, args = append(conds, col+" "+op+" ?"), append(args, enc)
 	}
-	if search = strings.TrimSpace(search); search != "" {
-		pat := "%" + likeEscaper.Replace(search) + "%"
-		or := []string{"0"}
-		for _, f := range o.Fields {
-			if isTextType(f.value().Type) {
-				or, args = append(or, f.col()+` LIKE ? ESCAPE '\'`), append(args, pat)
-			}
-		}
-		conds = append(conds, "("+strings.Join(or, " OR ")+")")
-	}
 	return strings.Join(conds, " AND "), args, nil
 }
 
-func buildOrder(o *Object, sorts []Sort) (string, []any, error) {
+// buildOrder は ORDER BY の式を作る。lk が nil なら、並べ替えの指定が正しいかを確かめるだけで、実行はできない。
+func buildOrder(o *Object, sorts []Sort, lk *lookup) (string, []any, error) {
 	var terms []string
 	var args []any
 	for _, s := range sorts {
-		var expr string
-		switch s.Field {
-		case "createdAt":
-			expr = "_created_at"
-		case "updatedAt":
-			expr = "_updated_at"
-		default:
+		expr := map[string]string{"createdAt": "_created_at", "updatedAt": "_updated_at"}[s.Field]
+		if expr == "" {
 			f, ok := o.field(s.Field)
 			if !ok {
 				return "", nil, notFound("並べ替え対象のフィールド")
 			}
-			switch f.value().Type {
-			case TypeUser, TypeRelation, TypeMultiSelect:
+			if f.value().Type == TypeMultiSelect {
 				return "", nil, invalid("「%s」では並べ替えできません", f.Label)
-			case TypeBoolean:
-				expr = "coalesce(" + f.col() + ",0)"
-			case TypeSelect: // 選択肢の定義順
-				expr = "CASE " + f.col()
-				for i, c := range f.Options.Choices {
-					expr += " WHEN ? THEN ?"
-					args = append(args, c.ID, i)
-				}
-				expr += " END"
-			default:
-				expr = f.col()
 			}
+			var vals []any
+			expr, vals = orderExpr(f, lk)
+			args = append(args, vals...)
 		}
 		if s.Desc {
 			expr += " DESC"
@@ -121,4 +129,36 @@ func buildOrder(o *Object, sorts []Sort) (string, []any, error) {
 	}
 	// IDは時系列順なので、既定は新しい順。並びを一意に決めるため必ず末尾に付ける
 	return strings.Join(append(terms, "_id DESC"), ", "), args, nil
+}
+
+// orderExpr は、画面に見える順序(選択肢は定義順、ユーザーと参照は名前順)になる式を返す。
+func orderExpr(f Field, lk *lookup) (string, []any) {
+	cases := func(ids []string) (string, []any) {
+		if len(ids) == 0 {
+			return "NULL", nil
+		}
+		expr, args := "CASE "+f.col(), []any{}
+		for i, id := range ids {
+			expr += " WHEN ? THEN ?"
+			args = append(args, id, i)
+		}
+		return expr + " END", args
+	}
+	switch f.value().Type {
+	case TypeBoolean:
+		return "coalesce(" + f.col() + ",0)", nil
+	case TypeSelect:
+		return cases(idsOf(f.Options.Choices, choiceID))
+	case TypeUser:
+		if lk == nil {
+			return "NULL", nil
+		}
+		return cases(lk.userIDs(func(UserRef) bool { return true }))
+	case TypeRelation:
+		if src, title, ok := lk.target(f); ok { // 自分のテーブルを参照していても、外側の列を指すように別名を付ける
+			return "(SELECT _title FROM (SELECT _id AS _ref, " + title + " AS _title FROM " + src.sql + ") WHERE _ref = " + f.col() + ")", src.args
+		}
+		return "NULL", nil
+	}
+	return f.col(), nil
 }

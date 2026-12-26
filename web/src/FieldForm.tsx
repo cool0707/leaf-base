@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { call, type Auto, type Choice, type Field, type FieldOptions, type FieldType, type Rule, type Schema, type Obj, type Value } from './api'
+import { call, type Auto, type Choice, type ChoiceColor, type Field, type FieldOptions, type FieldType, type Rule, type Schema, type Obj, type Value } from './api'
 import { asValue, Display, FieldInput, formatValue, isNumeric, normalize, typeLabels } from './fields'
 import { FormulaInput, showFormula } from './Formula'
 import { buildSequence, groupable, parseSequence, showable, type Period, type Sequence } from './sequence'
@@ -71,6 +71,8 @@ function SequenceForm({ value: s, onChange, type, on, fields, unique }: { value:
   </fieldset>
 }
 
+const colors: [ChoiceColor | '', string][] = [['', '色なし'], ['red', '赤'], ['orange', '橙'], ['yellow', '黄'], ['green', '緑'], ['blue', '青'], ['purple', '紫'], ['gray', '灰']]
+
 export function FieldForm({ base, dev, schema, object, field, onClose, saved }: { base: string; dev: boolean; schema: Schema; object: Obj; field?: Field; onClose: () => void; saved: () => Promise<void> }) {
   const was = field?.options ?? {}
   const [label, setLabel] = useState(field?.label ?? '')
@@ -98,7 +100,7 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
   const isUnique = unique && uniqueTypes.includes(type)
   const known = choices.filter(c => c.id || c.label.trim())
   /** 設定中の内容での項目。新しい選択肢はまだIDがないので、名前を代わりに使う。 */
-  const draft: Field = { id: field?.id ?? '', label: label || '値', type, required, unique, options: { scale, choices: known.map(c => ({ id: c.id || c.label.trim(), label: c.label })), result } }
+  const draft: Field = { id: field?.id ?? '', label: label || '値', type, required, unique, options: { scale, choices: known.map(c => ({ id: c.id || c.label.trim(), label: c.label, color: c.color })), result } }
   const kind = asValue(draft).type
   const formats = type === 'formula' && !result ? [] : formatsFor(kind) // 数式は、結果の型が分かってから選べるようにする
   const example = (f: string) => {
@@ -141,6 +143,8 @@ export function FieldForm({ base, dev, schema, object, field, onClose, saved }: 
         {type === 'relation' && <Labeled label="参照先のテーブル"><select disabled={!!field} value={target} onChange={e => setTarget(e.target.value)}>{schema.objects.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}</select></Labeled>}
         {(type === 'select' || type === 'multiselect') && <fieldset><legend>選択肢</legend>{choices.map((c, i) => <div className="row" key={i}>
           <input aria-label={`選択肢${i + 1}`} value={c.label} onChange={e => setChoices(choices.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} />
+          <select className={'swatch' + (c.color ? ' c-' + c.color : '')} aria-label={`選択肢${i + 1}の色`} value={c.color ?? ''} onChange={e => setChoices(choices.map((x, j) => (j === i ? { ...x, color: (e.target.value || undefined) as ChoiceColor | undefined } : x)))}>
+            {colors.map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select>
           <button type="button" className="icon" aria-label={`選択肢${i + 1}を削除`} onClick={() => setChoices(choices.filter((_, j) => j !== i))}>✕</button></div>)}
           <button type="button" onClick={() => setChoices([...choices, { id: '', label: '' }])}>+ 選択肢を追加</button></fieldset>}
         {autoTypes.includes(type) && <Labeled label="値の入れ方" hint={auto ? '入力はできず、保存するときに決まった値が残ります' : undefined}>

@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { AccessPage } from './Access'
 import { call, get, type AppInfo, type Schema } from './api'
 import { BranchList, BranchPage } from './Branches'
 import { DevBar, DevList, DevReview } from './DevBranches'
 import { Grid } from './Grid'
 import { SchemaEditor } from './SchemaEditor'
+import { ColorPicker, useKeyColor } from './theme'
 import { Form, go, isDev, Labeled, Modal, Pending, toast, toastError, useLoad } from './ui'
 
 export function AppPage({ appId, objectId: target, sub }: { appId: string; objectId?: string; sub?: string }) {
@@ -16,6 +17,8 @@ export function AppPage({ appId, objectId: target, sub }: { appId: string; objec
     return { app: { ...app, id: appId }, schema }
   }, [appId])
   const [dialog, setDialog] = useState<'object' | 'app'>()
+  const [preview, setPreview] = useState<string>() // アプリの設定で選んでいる途中の色
+  useKeyColor(appId, data?.app.color, preview)
   if (!data) return <Pending error={error} />
   const { app, schema } = data
   const dev = isDev(appId)
@@ -42,8 +45,9 @@ export function AppPage({ appId, objectId: target, sub }: { appId: string; objec
         const { id } = await call<{ id: string }>('POST', `/apps/${appId}/objects`, { label, description })
         await reload(); go(`/apps/${appId}/${id}/settings`)
       }} />}
-      {dialog === 'app' && <NameModal title="アプリの設定" label="アプリ名" name={app.name} description={app.description} onClose={() => setDialog(undefined)}
-        save={async (name, description) => { await call('PUT', `/apps/${appId}`, { name, description }); await reload(); toast('保存しました') }}
+      {dialog === 'app' && <NameModal title="アプリの設定" label="アプリ名" name={app.name} description={app.description} onClose={() => { setDialog(undefined); setPreview(undefined) }}
+        extra={<ColorPicker value={preview ?? app.color} onChange={setPreview} />}
+        save={async (name, description) => { await call('PUT', `/apps/${appId}`, { name, description, color: preview ?? app.color }); await reload(); toast('保存しました') }}
         remove={() => {
           if (confirm(`アプリ「${app.name}」を削除しますか？\n画面からは利用できなくなります。`))
             call('DELETE', `/apps/${appId}`).then(() => go('/'), toastError)
@@ -52,7 +56,7 @@ export function AppPage({ appId, objectId: target, sub }: { appId: string; objec
   )
 }
 
-function NameModal(p: { title: string; label: string; name?: string; description?: string; onClose: () => void; save: (name: string, description: string) => Promise<void>; remove?: () => void }) {
+function NameModal(p: { title: string; label: string; name?: string; description?: string; onClose: () => void; save: (name: string, description: string) => Promise<void>; remove?: () => void; extra?: ReactNode }) {
   const [name, setName] = useState(p.name ?? '')
   const [description, setDescription] = useState(p.description ?? '')
   return (
@@ -61,6 +65,7 @@ function NameModal(p: { title: string; label: string; name?: string; description
         extra={p.remove && <button type="button" className="danger" onClick={p.remove}>削除</button>}>
         <Labeled label={p.label} required><input required autoFocus value={name} onChange={e => setName(e.target.value)} /></Labeled>
         <Labeled label="説明"><input value={description} onChange={e => setDescription(e.target.value)} /></Labeled>
+        {p.extra}
       </Form>
     </Modal>
   )

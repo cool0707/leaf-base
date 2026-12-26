@@ -477,7 +477,11 @@ func (s *Service) BulkEditBranch(ctx context.Context, a Actor, appID, objectID, 
 		if err != nil {
 			return err
 		}
-		where, args, err := buildWhere(shown, a, in.Filters, in.Search)
+		lk, err := s.lookup(ctx, sc.visible(), srcOf)
+		if err != nil {
+			return err
+		}
+		where, args, err := lk.where(shown, a, in.Filters, in.Search)
 		if err != nil {
 			return err
 		}

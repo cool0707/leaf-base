@@ -3,12 +3,14 @@ import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
 import { call, can, get, setUnauthorizedHandler, type AppInfo, type AuthMethods, type Me, type Notice, type Org, type UserRef } from './api'
 import { AppPage } from './AppPage'
+import { AppSearch } from './AppSearch'
 import { Directory } from './Directory'
 import { Login, LoginMethods } from './Login'
 import { OrgPage } from './Org'
 import { Setup, setupDone } from './Setup'
 import { Tasks } from './Tasks'
 import './styles.css'
+import { ColorPicker, standard } from './theme'
 import { dateTime, Form, go, Labeled, Modal, Pending, SessionContext, toast, toastError, Toasts, useLoad, useSession } from './ui'
 
 function Root() {
@@ -59,6 +61,7 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
         <a href="#/" className="brand"><img src="/icon.svg" alt="" width="20" />leaf-base</a>
         <nav><a href="#/tasks" aria-current={page === 'tasks' ? 'page' : undefined}>タスク</a>
           {can(me, 'system.admin') && <a href="#/admin" aria-current={page === 'admin' ? 'page' : undefined}>管理</a>}</nav>
+        {page === 'apps' && a && <AppSearch key={a} appId={a} />}
         <Notifications />
         <Menu label={me.displayName}><div>
           {(auth.oidc || auth.ad) && <button onClick={() => setLinking(true)}>ログイン方法</button>}
@@ -118,17 +121,19 @@ function Home() {
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [color, setColor] = useState('')
   if (!apps) return <Pending error={error} />
   const manage = me.permissions.some(p => p.action === 'system.admin' || (p.action === 'app.manage' && p.appId === '*'))
   return (
     <main className="page">
       <div className="row between"><h1>アプリ</h1>{manage && <button className="primary" onClick={() => setCreating(true)}>アプリを作成</button>}</div>
       {apps.length === 0 && <p className="muted">{manage ? 'アプリはまだありません。最初のアプリを作成してください。' : '利用できるアプリがありません。管理者に問い合わせてください。'}</p>}
-      <div className="cards">{apps.map(a => <a key={a.id} className="card" href={`#/apps/${a.id}`}><strong>{a.name}</strong><span className="muted">{a.description}</span></a>)}</div>
+      <div className="cards">{apps.map(a => <a key={a.id} className="card" style={{ borderLeftColor: a.color || standard }} href={`#/apps/${a.id}`}><strong>{a.name}</strong><span className="muted">{a.description}</span></a>)}</div>
       {creating && <Modal title="アプリを作成" onClose={() => setCreating(false)}>
-        <Form submit="作成" onSubmit={async () => go('/apps/' + (await call<{ id: string }>('POST', '/apps', { name, description })).id)}>
+        <Form submit="作成" onSubmit={async () => go('/apps/' + (await call<{ id: string }>('POST', '/apps', { name, description, color })).id)}>
           <Labeled label="アプリ名" required><input required autoFocus value={name} onChange={e => setName(e.target.value)} /></Labeled>
           <Labeled label="説明"><input value={description} onChange={e => setDescription(e.target.value)} /></Labeled>
+          <ColorPicker value={color} onChange={setColor} />
         </Form></Modal>}
     </main>
   )

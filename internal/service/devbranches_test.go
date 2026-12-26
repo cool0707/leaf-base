@@ -492,7 +492,7 @@ func TestRestoreApp(t *testing.T) {
 }
 
 func TestConvert(t *testing.T) {
-	sel := FieldOptions{Choices: []Choice{{"a", "赤"}, {"b", "青"}}}
+	sel := FieldOptions{Choices: []Choice{{ID: "a", Label: "赤"}, {ID: "b", Label: "青"}}}
 	f := func(t FieldType, o ...FieldOptions) Field {
 		if len(o) > 0 {
 			return Field{Type: t, Options: o[0]}

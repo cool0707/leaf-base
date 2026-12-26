@@ -1,226 +1,149 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { ApiError, call, get, type AppInfo, type Branch, type Field, type Filter, type Obj, type Rec, type RecPage, type Schema, type Sort, type Value, type View } from './api'
-import { publish, Slot } from './extensions'
-import { asValue, Display, FieldInput, isComputed, isNumeric, isSortable, normalize, same } from './fields'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ApiError, call, get, type AppInfo, type Branch, type FieldValues, type Mode, type Obj, type Rec, type RecPage, type Schema, type Values, type View } from './api'
 import { BulkEdit } from './Branches'
+import { CardView } from './CardView'
+import { publish, Slot } from './extensions'
+import { MatchContext } from './fields'
+import { FilterChips, FilterPanel, usable, type LoadValues } from './Filters'
+import { Icon, type IconName } from './icons'
+import { useFilterRefs, type ListProps } from './list'
+import { words } from './match'
+import { ColumnsMenu, loadMine, MINE, SortMenu, ViewMenu } from './Menus'
+import { PivotView } from './PivotView'
 import { RecordPanel } from './RecordPanel'
-import { Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, isDev } from './ui'
-
-const PAGE = 50
+import { TableView } from './TableView'
+import { go, isDev, Popover, toastError, useSession } from './ui'
+import { sameLook, tidy, type Look } from './view'
+import { WbsView } from './WbsView'
 
 interface Props {
   app: AppInfo; object: Obj; schema: Schema; recordId?: string; reloadSchema: () => Promise<void>
   branch?: Branch; onChanged?: () => void // データブランチを表示するとき
 }
 
+const modes: [Mode | undefined, string, IconName][] = [[undefined, '表', 'table'], ['card', 'カード', 'card'], ['wbs', 'WBS', 'wbs'], ['pivot', 'ピボット', 'pivot']]
+
+/** 横断検索から「この一覧で見る」を選んだときの検索語。一覧が開いていなければ、開いたときに使う。 */
+let asked: { objectId: string; text: string } | undefined
+export const askSearch = (objectId: string, text: string) => { asked = { objectId, text }; dispatchEvent(new Event('leaf-search')) }
+
+interface Kept { viewId: string; look: Partial<Look>; text: string; back?: Partial<Look> }
+
 export function Grid({ app, object, schema, recordId, reloadSchema, branch, onChanged }: Props) {
+  const { me } = useSession()
   const editable = !object.readOnly && (branch ? app.canDraft && branch.status === 'draft' : app.canWrite)
-  const [viewId, setViewId] = useState('')
-  const [filters, setFilters] = useState<Filter[]>([])
-  const [sort, setSort] = useState<Sort[]>([])
-  const [columns, setColumns] = useState<string[]>([])
-  const [text, setText] = useState('')
-  const [search, setSearch] = useState('')
-  const [offset, setOffset] = useState(0)
-  const [panel, setPanel] = useState<'filter' | 'columns' | 'view' | 'bulk'>()
-  useEffect(() => { const t = setTimeout(() => { setSearch(text); setOffset(0) }, 300); return () => clearTimeout(t) }, [text])
+  const mineKey = `leaf.views.${me.id}.${app.id}.${object.id}`
+  const keptKey = `leaf.list.${me.id}.${app.id}.${object.id}~${branch?.id ?? ''}`
+  const [mine, setMineState] = useState(() => loadMine(mineKey))
+  const setMine = (v: View[]) => { localStorage.setItem(mineKey, JSON.stringify(v)); setMineState(v) }
+
+  const clean = useCallback((c?: Partial<View['config']>) => { const l = tidy(object, c); return { ...l, filters: l.filters.filter(f => usable(object, f)) } }, [object])
+  const [kept] = useState<Kept | undefined>(() => { // ほかの画面に移って戻ったときに、作業中の表示を戻す
+    try { return JSON.parse(sessionStorage.getItem(keptKey) ?? 'null') ?? undefined } catch { return undefined }
+  })
+  const [viewId, setViewId] = useState(kept?.viewId ?? '')
+  const [raw, setLook] = useState<Partial<Look>>(kept?.look ?? {})
+  const look = useMemo(() => clean(raw), [clean, raw])
+  const [back, setBack] = useState<Partial<Look> | undefined>(kept?.back) // 明細から戻る先のピボット
+  const [text, setText] = useState(kept?.text ?? '')
+  const [search, setSearch] = useState(text)
+  const [panel, setPanel] = useState(false)
+  const [bulk, setBulk] = useState(false)
+  const [menu, setMenu] = useState<{ id: 'view' | 'columns' | 'sort'; anchor: HTMLElement }>()
+  const [revision, setRevision] = useState(0)
+  const [info, setInfo] = useState<{ total?: number; refs: Record<string, string> }>({ refs: {} })
+  useEffect(() => { const t = setTimeout(() => setSearch(text.trim()), 300); return () => clearTimeout(t) }, [text])
   useEffect(() => { void publish('list.show', { appId: app.id, object }) }, [app.id, object])
+  useEffect(() => { sessionStorage.setItem(keptKey, JSON.stringify({ viewId, look: raw, text, back } satisfies Kept)) }, [keptKey, viewId, raw, text, back])
 
-  const base = `/apps/${app.id}/objects/${object.id}/records`
-  const query = new URLSearchParams({ limit: String(PAGE), offset: String(offset), q: search, filter: JSON.stringify(filters), sort: JSON.stringify(sort), ...(branch && { branch: branch.id }) })
-  const { data, error, reload, setData } = useLoad(() => get<RecPage>(`${base}?${query}`), [base, query.toString(), schema.version])
-  const changed = () => { void reload(); onChanged?.() }
-  // 最後のページの全件が消えたら前のページに戻る
-  useEffect(() => { if (data && offset > 0 && offset >= data.total) setOffset(Math.max(0, Math.ceil(data.total / PAGE) - 1) * PAGE) }, [data, offset])
+  const source = viewId.startsWith(MINE) ? mine.find(v => v.id === viewId) : object.views.find(v => v.id === viewId)
+  const dirty = !sameLook(look, clean(source?.config))
+  const patch = useCallback((c: Partial<Look>) => setLook(l => ({ ...l, ...c })), [])
+  const choose = (id: string, config?: View['config']) => {
+    const v = [...mine, ...object.views].find(x => x.id === id)
+    setViewId(id); setLook((config ?? v?.config ?? {}) as Partial<Look>); setBack(undefined)
+  }
+  useEffect(() => {
+    const take = () => {
+      if (asked?.objectId !== object.id) return
+      const t = asked.text
+      asked = undefined
+      setViewId(''); setLook({}); setBack(undefined); setText(t); setSearch(t)
+    }
+    take()
+    addEventListener('leaf-search', take)
+    return () => removeEventListener('leaf-search', take)
+  }, [object.id])
 
-  const applyView = (v?: View) => {
-    setViewId(v?.id ?? ''); setFilters(v?.config.filters ?? []); setSort(v?.config.sort ?? []); setColumns(v?.config.columns ?? []); setOffset(0)
-  }
-  const shown = columns.length ? columns.flatMap(id => object.fields.find(f => f.id === id) ?? []) : object.fields
-  const toggleSort = (id: string) => {
-    const cur = sort[0]?.field === id ? sort[0] : undefined
-    setSort(!cur ? [{ field: id }] : !cur.desc ? [{ field: id, desc: true }] : []); setOffset(0)
-  }
+  const branchId = branch?.id
+  const filterText = JSON.stringify(look.filters), sortText = JSON.stringify(look.sort)
+  const url = useCallback<ListProps['url']>((path, extra, filters) => `/apps/${app.id}/objects/${object.id}/${path}?` + new URLSearchParams({
+    q: search, filter: filters ? JSON.stringify(filters) : filterText, ...(path === 'records' && { sort: sortText }), ...extra, ...(branchId && { branch: branchId }),
+  }), [app.id, object.id, search, filterText, sortText, branchId])
+  const loaded = useCallback((total: number, refs: Record<string, string>) => setInfo(i => ({ total, refs: { ...i.refs, ...refs } })), [])
+  const changed = () => { setRevision(n => n + 1); onChanged?.() }
   const open = (id?: string) => go(`/apps/${app.id}/${object.id}${branch && id !== 'settings' ? '~' + branch.id : ''}${id ? '/' + id : ''}`)
+  const loadValues: LoadValues = (field, contains) => get<FieldValues>(url(`values/${field.id}`, { contains }, look.filters.filter(f => !(f.field === field.id && f.op === 'in'))))
+  const refs = useFilterRefs(app.id, object, look.filters, info.refs)
 
-  const saveCell = async (rec: Rec, field: Field, value: Value): Promise<boolean> => {
-    if (same(rec.values[field.id], value)) return true
+  const save = async (rec: Rec, values: Values): Promise<RecPage | 'stale' | undefined> => {
     try {
-      const values = { [field.id]: normalize(value) }
       const { errors } = await publish('record.beforeSave', { appId: app.id, object, record: rec, values, errors: {} })
       if (Object.keys(errors).length) throw new ApiError('invalid', '', errors)
-      const page = await call<RecPage>('PATCH', `${base}/${rec.id}${branch ? '?branch=' + branch.id : ''}`, { version: rec.version, values })
-      setData(d => d && { ...d, records: d.records.map(r => (r.id === rec.id ? page.records[0]! : r)), refs: { ...d.refs, ...page.refs } })
+      const page = await call<RecPage>('PATCH', `/apps/${app.id}/objects/${object.id}/records/${rec.id}${branch ? '?branch=' + branch.id : ''}`, { version: rec.version, values })
       void publish('record.afterSave', { appId: app.id, object, recordId: rec.id })
       onChanged?.()
-      return true
+      return page
     } catch (e) {
       toastError(e)
-      if (e instanceof ApiError && e.code === 'conflict') { void reload(); return true }
-      return false
+      if (e instanceof ApiError && e.code === 'conflict') { setRevision(n => n + 1); return 'stale' }
+      return undefined
     }
   }
 
+  const props: ListProps = { app, object, schema, branch, look, patch, search, editable, recordId, open, save, revision, url, loaded }
+  const toggleMenu = (id: 'view' | 'columns' | 'sort') => (e: { currentTarget: HTMLElement }) => setMenu(menu?.id === id ? undefined : { id, anchor: e.currentTarget })
+  const terms = useMemo(() => words(search), [search])
+  const none = object.fields.length === 0
+  const empty = none ? <>項目がまだありません。{app.canManage && <a href={`#/apps/${app.id}/${object.id}/settings`}>項目の設定</a>}{app.canManage && 'から追加してください。'}</> : look.filters.length || search ? '条件に合うレコードがありません' : 'レコードはまだありません'
+  const pivot = look.mode === 'pivot'
+
   return (
-    <>
+    <div className="listing">
       <div className="toolbar">
         <h1>{object.label}</h1>
-        <select aria-label="ビュー" value={viewId} onChange={e => applyView(object.views.find(v => v.id === e.target.value))}>
-          <option value="">すべて</option>{object.views.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
-        </select>
-        <button aria-pressed={panel === 'filter'} onClick={() => setPanel(panel === 'filter' ? undefined : 'filter')}>絞り込み{filters.length > 0 && <b className="badge">{filters.length}</b>}</button>
-        <button aria-pressed={panel === 'columns'} onClick={() => setPanel(panel === 'columns' ? undefined : 'columns')}>表示項目</button>
-        {app.canManage && <button onClick={() => setPanel('view')}>ビューを保存</button>}
-        <input type="search" placeholder="検索" aria-label="検索" value={text} onChange={e => setText(e.target.value)} />
+        <button className="view-button" aria-haspopup="dialog" aria-expanded={menu?.id === 'view'} aria-label={`ビュー: ${source?.name ?? '標準'}${dirty ? '(変更あり)' : ''}`} onClick={toggleMenu('view')}><Icon name="view" />{source?.name ?? '標準'}{dirty && <span className="dot" title="保存していない変更があります" />}<Icon name="chevron" /></button>
+        <div className="segment" role="group" aria-label="表示方法">{modes.map(([m, label, icon]) => <button key={label} aria-pressed={look.mode === m} title={label} onClick={() => { patch({ mode: m }); setBack(undefined) }}><Icon name={icon} /><span>{label}</span></button>)}</div>
         <span className="grow" />
         <Slot name="list.actions" ctx={{ appId: app.id, object }} />
         {!branch && !isDev(app.id) && <button onClick={() => open('branches')}>ブランチ</button>}
         {!branch && app.canManage && <button onClick={() => open('settings')}>項目の設定</button>}
-        {branch && editable && object.fields.length > 0 && <button disabled={!data?.total} onClick={() => setPanel('bulk')}>一括編集</button>}
-        {editable && object.fields.length > 0 && <button className="primary" onClick={() => open('new')}>+ 新規</button>}
+        {branch && editable && !none && <button disabled={!info.total} onClick={() => setBulk(true)}>一括編集</button>}
+        {editable && !none && <button className="primary" onClick={() => open('new')}>+ 新規</button>}
       </div>
-      {panel === 'filter' && <FilterPanel appId={app.id} object={object} refs={data?.refs ?? {}} value={filters} onChange={f => { setFilters(f); setOffset(0) }} />}
-      {panel === 'columns' && <div className="panel checks">{object.fields.map(f => <label key={f.id}><input type="checkbox" checked={shown.includes(f)}
-        onChange={e => setColumns(object.fields.filter(x => (x === f ? e.target.checked : shown.includes(x))).map(x => x.id))} />{f.label}</label>)}</div>}
-      {panel === 'view' && <ViewModal appId={app.id} object={object} view={object.views.find(v => v.id === viewId)} config={{ columns, filters, sort }}
-        onClose={() => setPanel(undefined)} done={async id => { await reloadSchema(); setViewId(id); if (!id) applyView(); setPanel(undefined) }} />}
-      {panel === 'bulk' && branch && data && <BulkEdit url={`/apps/${app.id}/objects/${object.id}/branches/${branch.id}/bulk`} appId={app.id} object={object}
-        filters={filters} search={search} total={data.total} onClose={() => setPanel(undefined)} done={changed} />}
-      {error !== undefined && <Pending error={error} />}
-      {!data ? !error && <Pending /> : <>
-        <div className="scroll"><table className="grid">
-          <thead><tr><th className="open" />{shown.map(f => {
-            const s = sort[0]?.field === f.id ? sort[0] : undefined
-            return <th key={f.id} aria-sort={s ? (s.desc ? 'descending' : 'ascending') : undefined} className={isNumeric(asValue(f).type) ? 'num' : ''}>
-              {isSortable(asValue(f).type) ? <button onClick={() => toggleSort(f.id)}>{f.label}{s && (s.desc ? ' ▼' : ' ▲')}</button> : f.label}</th>
-          })}</tr></thead>
-          <tbody>{data.records.map(r => <tr key={r.id} className={`${r.id === recordId ? 'current' : ''} ${r.action ? 'row-' + r.action.toLowerCase() : ''}`}>
-            <td className="open"><button className="icon" aria-label={`${r.title || '無題'}の詳細を開く`} onClick={() => open(r.id)}>⤢</button></td>
-            {shown.map(f => <Cell key={f.id} appId={app.id} field={f} rec={r} refs={data.refs} editable={editable && r.action !== 'DELETE'} save={v => saveCell(r, f, v)} />)}</tr>)}</tbody>
-        </table>
-          {data.records.length === 0 && <div className="empty">{object.fields.length === 0 ? <>項目がまだありません。{app.canManage && <a href={`#/apps/${app.id}/${object.id}/settings`}>項目の設定</a>}{app.canManage && 'から追加してください。'}</> : filters.length || search ? '条件に合うレコードがありません' : 'レコードはまだありません'}</div>}
-        </div>
-        <div className="pager"><span>{data.total.toLocaleString()}件{data.total > 0 && `中 ${offset + 1}〜${Math.min(offset + PAGE, data.total)}`}</span>
-          <button disabled={offset === 0} onClick={() => setOffset(offset - PAGE)}>前へ</button>
-          <button disabled={offset + PAGE >= data.total} onClick={() => setOffset(offset + PAGE)}>次へ</button></div>
-      </>}
+      <div className="toolbar">
+        <span className="search"><Icon name="search" /><input type="search" placeholder="この一覧を検索" aria-label="検索" value={text} onChange={e => setText(e.target.value)} /></span>
+        <button aria-pressed={panel} onClick={() => setPanel(!panel)}><Icon name="filter" />絞り込み{look.filters.length > 0 && <b className="badge">{look.filters.length}</b>}</button>
+        {!pivot && <button aria-haspopup="dialog" aria-expanded={menu?.id === 'sort'} onClick={toggleMenu('sort')}><Icon name="up" />並べ替え{look.sort.length > 0 && <b className="badge">{look.sort.length}</b>}</button>}
+        {!pivot && <button disabled={none} aria-haspopup="dialog" aria-expanded={menu?.id === 'columns'} onClick={toggleMenu('columns')}><Icon name="columns" />表示項目</button>}
+        <FilterChips object={object} filters={look.filters} search={search} refs={refs} onChange={filters => patch({ filters })} clearSearch={() => { setText(''); setSearch('') }} edit={() => setPanel(true)} />
+      </div>
+      {back && <div className="active-filters"><button onClick={() => { setLook(back); setBack(undefined) }}><Icon name="left" />ピボットに戻る</button><span className="muted">集計のもとになったレコードを表示しています</span></div>}
+      {panel && <FilterPanel appId={app.id} object={object} refs={refs} value={look.filters} load={loadValues} onChange={filters => patch({ filters })} onClose={() => setPanel(false)} />}
+      <MatchContext value={terms}><div className="surface">
+        {look.mode === 'card' ? <CardView {...props} empty={empty} />
+          : look.mode === 'wbs' ? <WbsView {...props} empty={empty} />
+          : pivot ? <PivotView {...props} drill={filters => { setBack(raw); patch({ mode: undefined, filters: [...look.filters, ...filters] }) }} />
+          : <TableView {...props} load={loadValues} refs={refs} onEmpty={empty} />}
+      </div></MatchContext>
+      {menu && <Popover key={menu.id} anchor={menu.anchor} className={menu.id + '-menu'} label={{ view: 'ビュー', columns: '表示項目', sort: '並べ替え' }[menu.id]} onClose={() => setMenu(undefined)}>
+        {menu.id === 'view' ? <ViewMenu {...{ app, object, viewId: source ? viewId : '', mine, setMine, look, dirty, choose, reloadSchema }} reset={() => choose(source ? viewId : '')} close={() => { setMenu(undefined); menu.anchor.focus() }} />
+          : menu.id === 'columns' ? <ColumnsMenu object={object} look={look} patch={patch} /> : <SortMenu object={object} look={look} patch={patch} />}
+      </Popover>}
+      {bulk && branch && info.total !== undefined && <BulkEdit url={`/apps/${app.id}/objects/${object.id}/branches/${branch.id}/bulk`} appId={app.id} object={object}
+        filters={look.filters} search={search} total={info.total} onClose={() => setBulk(false)} done={changed} />}
       {recordId && <RecordPanel key={recordId} app={app} object={object} schema={schema} recordId={recordId === 'new' ? undefined : recordId}
         branch={branch} editable={editable} onClose={() => open()} onSaved={changed} />}
-    </>
-  )
-}
-
-function Cell({ appId, field, rec, refs, editable, save }: { appId: string; field: Field; rec: Rec; refs: Record<string, string>; editable: boolean; save: (v: Value) => Promise<boolean> }) {
-  const computed = isComputed(field) || !!field.readOnly
-  const [draft, setDraft] = useState<{ value: Value }>()
-  const td = useRef<HTMLTableCellElement>(null)
-  const busy = useRef(false)
-  const value = rec.values[field.id]
-
-  const begin = () => {
-    if (!editable || computed || draft || busy.current) return
-    if (field.type === 'boolean') { busy.current = true; void save(!value).finally(() => { busy.current = false }) } else setDraft({ value })
-  }
-  const commit = async (refocus: boolean) => {
-    if (!draft || busy.current) return
-    busy.current = true
-    const ok = await save(draft.value)
-    busy.current = false
-    if (ok) { setDraft(undefined); if (refocus) td.current?.focus() } else td.current?.querySelector<HTMLElement>('input,select,textarea')?.focus()
-  }
-  const move = (dx: number, dy: number) => {
-    const row = td.current!.parentElement as HTMLTableRowElement
-    const next = (dy ? row.parentElement!.children[[...row.parentElement!.children].indexOf(row) + dy] : row)?.children[td.current!.cellIndex + dx]
-    if (next?.classList.contains('cell')) (next as HTMLElement).focus()
-  }
-  const onKey = (e: KeyboardEvent) => {
-    if (e.nativeEvent.isComposing) return // 日本語入力の確定キーで保存しない
-    if (draft) {
-      if (e.key === 'Escape') { e.stopPropagation(); setDraft(undefined); td.current?.focus() }
-      if (e.key === 'Enter' && !(field.type === 'longtext' && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); void commit(true) }
-      return
-    }
-    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
-    if (d) { e.preventDefault(); move(d[0]!, d[1]!) }
-    if (e.key === 'Enter' || e.key === 'F2' || (e.key === ' ' && field.type === 'boolean')) { e.preventDefault(); begin() }
-  }
-  return (
-    <td ref={td} tabIndex={0} aria-readonly={computed || undefined} className={`cell ${computed ? 'computed' : ''} ${isNumeric(asValue(field).type) ? 'num' : ''} ${draft ? 'editing' : ''} ${rec.changed?.includes(field.id) ? 'changed' : ''}`} onKeyDown={onKey}
-      onDoubleClick={field.type === 'boolean' ? undefined : begin} onClick={field.type === 'boolean' ? begin : undefined}
-      onBlur={e => { if (draft && !e.currentTarget.contains(e.relatedTarget)) void commit(false) }}>
-      {draft ? <div className="editor"><FieldInput autoFocus appId={appId} field={field} value={draft.value} refs={refs} onChange={v => setDraft({ value: v })} /></div>
-        : <div className="view"><Display field={field} value={value} refs={refs} /></div>}
-    </td>
-  )
-}
-
-const opLabels: Record<string, string> = {
-  contains: 'を含む', starts: 'で始まる', eq: 'と等しい', ne: 'と異なる', gt: 'より大きい', gte: '以上', lt: 'より小さい', lte: '以下', empty: 'が空', not_empty: 'が空でない',
-}
-const opsFor = (f: Field): string[] => {
-  switch (asValue(f).type) {
-    case 'text': case 'longtext': return ['contains', 'starts', 'eq', 'ne', 'empty', 'not_empty']
-    case 'integer': case 'decimal': case 'date': return ['eq', 'ne', 'gte', 'lte', 'gt', 'lt', 'empty', 'not_empty']
-    case 'datetime': return ['gte', 'lt', 'empty', 'not_empty']
-    case 'multiselect': return ['contains', 'empty', 'not_empty']
-    case 'boolean': return ['eq']
-    default: return ['eq', 'ne', 'empty', 'not_empty']
-  }
-}
-const needsValue = (op: string) => op !== 'empty' && op !== 'not_empty'
-const complete = (f: Filter) => !needsValue(f.op) || (f.value !== null && f.value !== undefined && f.value !== '')
-
-function FilterPanel({ appId, object, refs, value, onChange }: { appId: string; object: Obj; refs: Record<string, string>; value: Filter[]; onChange: (f: Filter[]) => void }) {
-  const [rows, setRows] = useState(value)
-  const sent = useRef(JSON.stringify(value))
-  useEffect(() => { // ビューの切り替えなど外からの変更だけを取り込む
-    if (JSON.stringify(value) !== sent.current) { sent.current = JSON.stringify(value); setRows(value) }
-  }, [value])
-  useEffect(() => {
-    const t = setTimeout(() => {
-      const next = rows.filter(complete)
-      if (JSON.stringify(next) !== sent.current) { sent.current = JSON.stringify(next); onChange(next) }
-    }, 400)
-    return () => clearTimeout(t)
-  }, [rows, onChange])
-  const initial = (f: Field): Filter => ({ field: f.id, op: opsFor(f)[0]!, value: asValue(f).type === 'boolean' ? true : null })
-  const set = (i: number, f: Filter) => setRows(rows.map((r, j) => (j === i ? f : r)))
-  return (
-    <div className="panel">
-      {rows.map((r, i) => {
-        const f = object.fields.find(x => x.id === r.field)
-        if (!f) return null
-        // 複数選択の「を含む」は1つの選択肢を選ぶ
-        const input: Field = f.type === 'multiselect' ? { ...f, type: 'select' } : asValue(f)
-        return <div className="row" key={i}>
-          <select aria-label="項目" value={r.field} onChange={e => set(i, initial(object.fields.find(x => x.id === e.target.value)!))}>{object.fields.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select>
-          {needsValue(r.op) && (f.type === 'user' && r.value === '@me' ? <span className="chip">自分</span>
-            : <FieldInput key={r.field} appId={appId} field={input} value={r.value} refs={refs} onChange={v => set(i, { ...r, value: v })} />)}
-          {f.type === 'user' && needsValue(r.op) && <button onClick={() => set(i, { ...r, value: r.value === '@me' ? null : '@me' })}>{r.value === '@me' ? 'ユーザーを選ぶ' : '自分'}</button>}
-          <select aria-label="条件" value={r.op} onChange={e => set(i, { ...r, op: e.target.value })}>{opsFor(f).map(o => <option key={o} value={o}>{opLabels[o]}</option>)}</select>
-          <button className="icon" aria-label="条件を削除" onClick={() => setRows(rows.filter((_, j) => j !== i))}>✕</button>
-        </div>
-      })}
-      <button disabled={!object.fields.length} onClick={() => setRows([...rows, initial(object.fields[0]!)])}>+ 条件を追加</button>
-      {rows.length > 1 && <small className="muted"> すべての条件を満たすレコードを表示します</small>}
     </div>
-  )
-}
-
-function ViewModal({ appId, object, view, config, onClose, done }: { appId: string; object: Obj; view?: View; config: View['config']; onClose: () => void; done: (id: string) => Promise<void> }) {
-  const [name, setName] = useState(view?.name ?? '')
-  const [overwrite, setOverwrite] = useState(!!view)
-  const base = `/apps/${appId}/objects/${object.id}/views`
-  return (
-    <Modal title="ビューを保存" onClose={onClose}>
-      <p className="muted">現在の絞り込み・並べ替え・表示項目に名前を付けて、全員が使えるようにします。</p>
-      <Form submit="保存" onSubmit={async () => {
-        const { id } = view && overwrite ? await call<{ id: string }>('PUT', `${base}/${view.id}`, { name, config }) : await call<{ id: string }>('POST', base, { name, config })
-        await done(id); toast('ビューを保存しました')
-      }} extra={view && <button type="button" className="danger" onClick={() => { if (confirm(`ビュー「${view.name}」を削除しますか？`)) call('DELETE', `${base}/${view.id}`).then(() => done(''), toastError) }}>このビューを削除</button>}>
-        <Labeled label="ビュー名" required><input required autoFocus value={name} onChange={e => setName(e.target.value)} /></Labeled>
-        {view && <label className="check"><input type="checkbox" checked={overwrite} onChange={e => setOverwrite(e.target.checked)} />「{view.name}」を上書きする</label>}
-      </Form>
-    </Modal>
   )
 }

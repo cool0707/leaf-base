@@ -1,6 +1,7 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { get, type Field, type FieldType, type RecPage, type Value, type Values } from './api'
 import { formatNumber, formatText, formatTime, localTime, shift } from './format'
+import { split } from './match'
 import { BranchContext, dateTime, UserOptions, useUserName } from './ui'
 
 export const typeLabels: Record<FieldType, string> = {
@@ -13,9 +14,9 @@ export const asValue = (f: Field): Field => (f.type === 'formula' ? { ...f, type
 /** 人が入力しない項目。 */
 export const isComputed = (f: Field) => f.type === 'formula' || !!f.options.auto
 export const isNumeric = (t: FieldType) => t === 'integer' || t === 'decimal'
-export const isSortable = (t: FieldType) => t !== 'user' && t !== 'relation' && t !== 'multiselect'
+export const isSortable = (t: FieldType) => t !== 'multiselect'
 
-const grouped = (s: string) => {
+export const grouped = (s: string) => {
   const [whole = '', frac] = s.split('.')
   return whole.replace(/\B(?=(\d{3})+$)/g, ',') + (frac === undefined ? '' : '.' + frac)
 }
@@ -33,24 +34,54 @@ export function formatValue(field: Field, value: string) {
   }
 }
 
+/** 検索中の語。一覧で、一致した部分に印を付けるために使う。 */
+export const MatchContext = createContext<string[]>([])
+
+export function Mark({ text }: { text: string }) {
+  const terms = useContext(MatchContext)
+  if (!terms.length) return <>{text}</>
+  return <>{split(text, terms).map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : p.text))}</>
+}
+
+const removed = '(削除された選択肢)'
+export function ChoiceChip({ field, id }: { field: Field; id: string }) {
+  const c = field.options.choices?.find(c => c.id === id)
+  return <span className={'chip' + (c?.color ? ' c-' + c.color : '')}><Mark text={c?.label ?? removed} /></span>
+}
+
+/** 値を、画面に見えるとおりの文字列にする関数を返す。 */
+export function useValueText() {
+  const userName = useUserName()
+  return (original: Field, value: Value, refs: Record<string, string>): string => {
+    const field = asValue(original)
+    if (field.type === 'boolean') return value ? 'はい' : 'いいえ'
+    if (value === null || value === undefined || value === '') return ''
+    if (typeof value === 'object' && !Array.isArray(value)) return value.text
+    const formatted = formatValue(field, String(value))
+    if (formatted) return formatted.text
+    const label = (id: string) => field.options.choices?.find(c => c.id === id)?.label ?? removed
+    switch (field.type) {
+      case 'integer': case 'decimal': return grouped(String(value))
+      case 'datetime': return dateTime(String(value))
+      case 'select': return label(String(value))
+      case 'multiselect': return (value as string[]).map(label).join('、')
+      case 'user': return userName(String(value))
+      case 'relation': return refs[String(value)] || '(無題)'
+      default: return String(value)
+    }
+  }
+}
+
 export function Display({ field: original, value, refs }: { field: Field; value: Value; refs: Record<string, string> }) {
   const field = asValue(original)
-  const userName = useUserName()
-  if (value && typeof value === 'object' && !Array.isArray(value)) return <>{value.text}</>
-  if (field.type === 'boolean') return <span aria-label={value ? 'はい' : 'いいえ'}>{value ? '☑' : '☐'}</span>
+  const text = useValueText()
+  if (field.type === 'boolean') return <span className="tick" aria-label={value ? 'はい' : 'いいえ'}>{value ? '☑' : '☐'}</span>
   if (value === null || value === undefined || value === '') return null
-  const formatted = formatValue(field, String(value))
-  if (formatted) return formatted.color ? <span className={'fmt-' + formatted.color}>{formatted.text}</span> : <>{formatted.text}</>
-  const label = (id: string) => field.options.choices?.find(c => c.id === id)?.label ?? '(削除された選択肢)'
-  switch (field.type) {
-    case 'integer': case 'decimal': return <>{grouped(String(value))}</>
-    case 'datetime': return <>{dateTime(String(value))}</>
-    case 'select': return <span className="chip">{label(String(value))}</span>
-    case 'multiselect': return <>{(value as string[]).map(v => <span className="chip" key={v}>{label(v)}</span>)}</>
-    case 'user': return <>{userName(String(value))}</>
-    case 'relation': return <>{refs[String(value)] || '(無題)'}</>
-    default: return <>{String(value)}</>
-  }
+  if (field.type === 'select') return <ChoiceChip field={field} id={String(value)} />
+  if (field.type === 'multiselect' && Array.isArray(value)) return <>{value.map(v => <ChoiceChip field={field} id={v} key={v} />)}</>
+  const color = typeof value === 'object' ? undefined : formatValue(field, String(value))?.color
+  const shown = <Mark text={text(field, value, refs)} />
+  return color ? <span className={'fmt-' + color}>{shown}</span> : shown
 }
 
 const toLocalInput = (iso: string) => localTime(iso).slice(0, 16)

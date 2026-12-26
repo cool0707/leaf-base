@@ -46,7 +46,11 @@ func (t FieldType) canBeUnique() bool {
 type Choice struct {
 	ID    string `json:"id"` // 空で送ると新規。レコードにはこのIDを格納するため、ラベルは自由に変えられる
 	Label string `json:"label"`
+	Color string `json:"color,omitempty"` // 一覧などで付ける色。空なら付けない
 }
+
+// choiceColors は選択肢に付けられる色。
+var choiceColors = map[string]string{"red": "赤", "orange": "橙", "yellow": "黄", "green": "緑", "blue": "青", "purple": "紫", "gray": "灰"}
 
 type FieldOptions struct {
 	Choices        []Choice `json:"choices,omitempty"`        // select, multiselect
@@ -86,12 +90,6 @@ type Filter struct {
 type Sort struct {
 	Field string `json:"field"`
 	Desc  bool   `json:"desc,omitempty"`
-}
-
-type ViewConfig struct {
-	Columns []string `json:"columns"` // 空なら全フィールド
-	Filters []Filter `json:"filters"`
-	Sort    []Sort   `json:"sort"`
 }
 
 type View struct {
@@ -376,6 +374,9 @@ func (sc *Schema) normalizeField(o *Object, f *Field) error {
 			if c.ID == "" {
 				c.ID = newID()
 			}
+			if c.Color != "" && choiceColors[c.Color] == "" {
+				return invalid("選択肢「%s」の色が正しくありません", c.Label)
+			}
 			if ids[c.ID] || labels[c.Label] {
 				return invalid("選択肢「%s」が重複しています", c.Label)
 			}
@@ -566,27 +567,6 @@ func (s *Service) DeleteField(ctx context.Context, a Actor, appID, objectID, fie
 	})
 }
 
-// clean は、なくなった項目や、型が変わって使えなくなった条件を取り除いたビュー設定を返す。
-func (c ViewConfig) clean(o *Object) ViewConfig {
-	out := ViewConfig{Columns: []string{}, Filters: []Filter{}, Sort: []Sort{}}
-	for _, id := range c.Columns {
-		if _, ok := o.field(id); ok {
-			out.Columns = append(out.Columns, id)
-		}
-	}
-	for _, x := range c.Filters {
-		if _, _, err := buildWhere(o, Actor{ID: "me"}, []Filter{x}, ""); err == nil {
-			out.Filters = append(out.Filters, x)
-		}
-	}
-	for _, x := range c.Sort {
-		if _, _, err := buildOrder(o, []Sort{x}); err == nil {
-			out.Sort = append(out.Sort, x)
-		}
-	}
-	return out
-}
-
 // cleanObject は、項目の削除や型の変更で成り立たなくなった見出しとビューの設定を直す。
 func cleanObject(ctx context.Context, tx *sql.Tx, o *Object) error {
 	if f, ok := o.field(o.TitleFieldID); !ok || f.Type != TypeText {
@@ -640,16 +620,14 @@ func (s *Service) SaveView(ctx context.Context, a Actor, appID, objectID, viewID
 		if name = strings.TrimSpace(name); name == "" {
 			return invalid("ビュー名を入力してください")
 		}
-		for _, id := range cfg.Columns {
-			if _, ok := o.field(id); !ok {
-				return notFound("ビューのフィールド")
-			}
-		}
-		// 保存時に一度組み立て、実行できない条件を保存させない
-		if _, _, err := buildWhere(o, a, cfg.Filters, ""); err != nil {
+		if err := cfg.check(o); err != nil {
 			return err
 		}
-		if _, _, err := buildOrder(o, cfg.Sort); err != nil {
+		// 保存時に一度組み立て、実行できない条件を保存させない
+		if _, _, err := buildWhere(o, a, cfg.Filters); err != nil {
+			return err
+		}
+		if _, _, err := buildOrder(o, cfg.Sort, nil); err != nil {
 			return err
 		}
 		b, err := json.Marshal(cfg)

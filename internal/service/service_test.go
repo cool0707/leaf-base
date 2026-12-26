@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func (e *env) field(obj string, f Field) string {
 func setupApp(t *testing.T) *env {
 	e := setup(t)
 	var err error
-	e.app, err = e.CreateApp(e.ctx, e.admin, "販売管理", "")
+	e.app, err = e.CreateApp(e.ctx, e.admin, AppInput{Name: "販売管理"})
 	e.ok(err)
 	e.customers, err = e.CreateObject(e.ctx, e.admin, e.app, ObjectInput{Label: "顧客"})
 	e.ok(err)
@@ -246,7 +247,7 @@ func TestFilterSortSearch(t *testing.T) {
 		}
 	}
 	for _, q := range []RecordQuery{f(e.title, "gt", "a"), f(e.title, "'; DROP TABLE x", "a"), f("zz", "eq", 1), f(e.amount, "gt", "x"),
-		f(e.amount, "gt", nil), f(e.tags, "eq", "x"), {Sort: []Sort{{Field: e.owner}}}} {
+		f(e.amount, "gt", nil), f(e.tags, "eq", "x"), {Sort: []Sort{{Field: e.tags}}}} {
 		if _, err := e.ListRecords(e.ctx, e.admin, e.app, e.orders, q); err == nil {
 			t.Errorf("%+v は拒否するはず", q)
 		}
@@ -279,9 +280,9 @@ func TestSchemaChanges(t *testing.T) {
 
 	e.code(upd(e.title, Field{Label: "件名", Type: TypeText, Unique: true}), CodeConflict) // 重複あり
 	e.code(upd(e.title, Field{Label: "件名", Type: TypeInteger}), CodeInvalid)
-	keep := Choice{e.choices["未着手"], "未着手"}
+	keep := Choice{ID: e.choices["未着手"], Label: "未着手"}
 	e.code(upd(e.status, Field{Label: "状態", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{keep}}}), CodeConflict) // 使用中
-	e.ok(upd(e.status, Field{Label: "進捗", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{keep, {e.choices["完了"], "終了"}}}}))
+	e.ok(upd(e.status, Field{Label: "進捗", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{keep, {ID: e.choices["完了"], Label: "終了"}}}}))
 	if got := e.get(e.orders, id); got.Values[e.status] != e.choices["完了"] {
 		t.Fatal("ラベル変更で値が変わった")
 	}
@@ -311,7 +312,7 @@ func TestSchemaChanges(t *testing.T) {
 func TestPermissions(t *testing.T) {
 	e := setupApp(t)
 	none, member := e.user("none@example.com"), e.user("m@example.com", "member")
-	other, err := e.CreateApp(e.ctx, e.admin, "人事", "")
+	other, err := e.CreateApp(e.ctx, e.admin, AppInput{Name: "人事"})
 	e.ok(err)
 	role, err := e.SaveRole(e.ctx, e.admin, Role{Name: "販売閲覧", Permissions: []Permission{{e.app, ActionRecordRead}}})
 	e.ok(err)
@@ -460,5 +461,41 @@ func TestReopenAndDeleteApp(t *testing.T) {
 	e.code(err, CodeNotFound)
 	if _, err := os.Stat(filepath.Join(e.opts.DataDir, appPath(e.app))); err != nil {
 		t.Fatal("DBファイルは残すはず", err)
+	}
+}
+
+func TestAppColor(t *testing.T) {
+	e := setupApp(t)
+	color := func() string {
+		apps, err := e.ListApps(e.ctx, e.admin)
+		e.ok(err)
+		return apps[0].Color
+	}
+	set := func(a Actor, c *string) error {
+		return e.UpdateApp(e.ctx, a, e.app, AppInput{Name: "販売管理", Color: c})
+	}
+	str := func(s string) *string { return &s }
+	if got := color(); got != "" {
+		t.Fatalf("初めの色 = %q", got)
+	}
+	e.ok(set(e.admin, str("#1D63B8")))
+	e.ok(set(e.admin, nil)) // 色を指定しない更新では変わらない
+	if got := color(); got != "#1d63b8" {
+		t.Fatalf("色 = %q", got)
+	}
+	for _, bad := range []string{"red", "#fff", "#12345g", "#1d63b8;", "#1d63b8\n"} {
+		e.code(set(e.admin, &bad), CodeInvalid)
+	}
+	e.code(set(e.user("m@example.com", "member"), str("#000000")), CodeForbidden)
+	e.ok(set(e.admin, str("")))
+	if got := color(); got != "" {
+		t.Fatalf("標準に戻した色 = %q", got)
+	}
+	id, err := e.CreateApp(e.ctx, e.admin, AppInput{Name: "人事", Color: str("#6b46b5")})
+	e.ok(err)
+	apps, err := e.ListApps(e.ctx, e.admin)
+	e.ok(err)
+	if i := slices.IndexFunc(apps, func(a App) bool { return a.ID == id }); apps[i].Color != "#6b46b5" {
+		t.Fatalf("作成時の色 = %+v", apps[i])
 	}
 }
