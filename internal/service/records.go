@@ -44,7 +44,7 @@ type RecordPage struct {
 	Refs    map[string]string `json:"refs"` // 参照先レコードID -> 見出し
 }
 
-const maxPageSize = 200
+const maxPageSize = 1000
 
 func selectRecords(ctx context.Context, tx *sql.Tx, o *Object, src source, tail string, args ...any) ([]Record, error) {
 	cols := src.stateCols() + ", " + "_id, _version, _created_at, _created_by, _updated_at, _updated_by"
@@ -190,11 +190,15 @@ func (s *Service) ListRecords(ctx context.Context, a Actor, appID, objectID stri
 			return err
 		}
 		src := srcOf(o)
-		where, wargs, err := buildWhere(o, a, q.Filters, q.Search)
+		lk, err := s.lookup(ctx, sc, srcOf)
 		if err != nil {
 			return err
 		}
-		order, oargs, err := buildOrder(o, q.Sort)
+		where, wargs, err := lk.where(o, a, q.Filters, q.Search)
+		if err != nil {
+			return err
+		}
+		order, oargs, err := buildOrder(o, q.Sort, lk)
 		if err != nil {
 			return err
 		}

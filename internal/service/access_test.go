@@ -247,6 +247,28 @@ func TestHiddenFieldsDoNotLeak(t *testing.T) {
 		e.code(err, CodeNotFound)
 		page, err = e.GetBranchRecord(e.ctx, m, e.app, e.orders, b, id)
 		clean("詳細", page, err)
+		vals, err := e.FieldValues(e.ctx, m, e.app, e.orders, link, "", RecordQuery{BranchID: b})
+		clean("値の一覧", vals, err)
+		if vals, err = e.FieldValues(e.ctx, m, e.app, e.orders, link, secret, RecordQuery{BranchID: b}); err != nil || len(vals.Values) != 0 {
+			t.Errorf("見えない見出しで値が見つかる: %+v %v", vals, err)
+		}
+		_, err = e.FieldValues(e.ctx, m, e.app, e.orders, note, "", RecordQuery{BranchID: b})
+		e.code(err, CodeNotFound)
+		sum, err := e.Pivot(e.ctx, m, e.app, e.orders, RecordQuery{BranchID: b}, PivotConfig{Rows: []PivotAxis{{Field: link}}})
+		clean("集計", sum, err)
+		for _, p := range []PivotConfig{{Rows: []PivotAxis{{Field: note}}}, {Values: []PivotValue{{Field: level, Fn: "sum"}}}, {Columns: []PivotAxis{{Field: direct}}}} {
+			_, err = e.Pivot(e.ctx, m, e.app, e.orders, RecordQuery{BranchID: b}, p)
+			e.code(err, CodeNotFound)
+			clean("見えない項目の集計", nil, err)
+		}
+	}
+	found, err := e.SearchApp(e.ctx, m, e.app, "公開")
+	clean("全体の検索", found, err)
+	if len(found) != 1 || len(found[0].Hits) != 2 {
+		t.Errorf("全体の検索: %+v", found)
+	}
+	if found, err = e.SearchApp(e.ctx, m, e.app, secret); err != nil || len(found) != 0 {
+		t.Errorf("全体の検索で見つかる: %+v %v", found, err)
 	}
 	h, err := e.History(e.ctx, m, e.app, e.orders, id)
 	clean("履歴", h, err)

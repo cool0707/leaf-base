@@ -359,6 +359,27 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth, serve
 		}
 		return svc.ListRecords(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), q)
 	})
+	on("GET "+object+"/pivot", func(r *http.Request, a service.Actor) (any, error) {
+		q, err := recordQuery(r)
+		if err != nil {
+			return nil, err
+		}
+		var p service.PivotConfig
+		if json.Unmarshal([]byte(r.URL.Query().Get("pivot")), &p) != nil {
+			return nil, badRequest("pivot の形式が正しくありません")
+		}
+		return svc.Pivot(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), q, p)
+	})
+	on("GET "+object+"/values/{field}", func(r *http.Request, a service.Actor) (any, error) {
+		q, err := recordQuery(r)
+		if err != nil {
+			return nil, err
+		}
+		return svc.FieldValues(r.Context(), a, r.PathValue("app"), r.PathValue("obj"), r.PathValue("field"), r.URL.Query().Get("contains"), q)
+	})
+	on("GET /api/apps/{app}/search", func(r *http.Request, a service.Actor) (any, error) {
+		return svc.SearchApp(r.Context(), a, r.PathValue("app"), r.URL.Query().Get("q"))
+	})
 	on("POST "+records, func(r *http.Request, a service.Actor) (any, error) {
 		in, err := body[struct{ Values map[string]any }](r)
 		if err != nil {

@@ -41,7 +41,7 @@ func TestFormatVectors(t *testing.T) {
 var jst = time.FixedZone("JST", 9*3600)
 
 func formulaObject() (*Object, map[string]any) {
-	choice := []Choice{{"c1", "未着手"}, {"c2", "完了"}}
+	choice := []Choice{{ID: "c1", Label: "未着手"}, {ID: "c2", Label: "完了"}}
 	o, raw := &Object{}, map[string]any{}
 	for _, x := range []struct {
 		label string

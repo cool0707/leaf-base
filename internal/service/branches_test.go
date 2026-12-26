@@ -401,7 +401,7 @@ func TestSchemaChangesRespectOpenBranches(t *testing.T) {
 	b.edit(a, map[string]any{e.status: e.choices["完了"], e.qty: json.Number("3")})
 	e.code(e.DeleteField(e.ctx, e.admin, e.app, e.orders, e.qty), CodeConflict)
 	e.code(e.DeleteObject(e.ctx, e.admin, e.app, e.orders), CodeConflict)
-	drop := Field{Label: "状態", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{{e.choices["未着手"], "未着手"}}}}
+	drop := Field{Label: "状態", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{{ID: e.choices["未着手"], Label: "未着手"}}}}
 	_, err := e.UpdateField(e.ctx, e.admin, e.app, e.orders, e.status, drop)
 	e.code(err, CodeConflict)
 	e.ok(e.DeleteField(e.ctx, e.admin, e.app, e.orders, e.due)) // 使っていない項目は消せる

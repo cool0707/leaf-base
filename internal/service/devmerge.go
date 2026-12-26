@@ -359,7 +359,12 @@ func (m *merger) field(c *SchemaChange, base, main, branch Field) Field {
 	if out.Type == TypeSelect || out.Type == TypeMultiSelect {
 		b, mn, r := base.Options.Choices, main.Options.Choices, branch.Options.Choices
 		show := func(cs []Choice) string {
-			return strings.Join(mapped(cs, func(c Choice) string { return c.Label }), "、")
+			return strings.Join(mapped(cs, func(c Choice) string {
+				if c.Color != "" {
+					return c.Label + "(" + choiceColors[c.Color] + ")"
+				}
+				return c.Label
+			}), "、")
 		}
 		if merged, ok := mergeChoices(b, mn, r); ok { // 両者の追加や改名が両立するなら、合わせたものを採用する
 			b, r = mn, merged
@@ -407,7 +412,7 @@ func (m *merger) label(id string) string {
 
 // mergeChoices は選択肢を1つずつ突き合わせる。同じ選択肢への両立しない変更があれば false を返す。
 func mergeChoices(base, main, branch []Choice) ([]Choice, bool) {
-	labels, seen := map[string]string{}, map[string]bool{}
+	picked, seen := map[string]Choice{}, map[string]bool{}
 	for _, id := range union(idsOf(branch, choiceID), idsOf(main, choiceID)) {
 		b, mn, r := find(base, id, choiceID), find(main, id, choiceID), find(branch, id, choiceID)
 		var v *Choice
@@ -425,7 +430,7 @@ func mergeChoices(base, main, branch []Choice) ([]Choice, bool) {
 		if seen[v.Label] {
 			return nil, false
 		}
-		labels[id], seen[v.Label] = v.Label, true
+		picked[id], seen[v.Label] = *v, true
 	}
 	lead, rest := idsOf(branch, choiceID), idsOf(main, choiceID)
 	if slices.Equal(lead, idsOf(base, choiceID)) {
@@ -433,15 +438,15 @@ func mergeChoices(base, main, branch []Choice) ([]Choice, bool) {
 	}
 	out := []Choice{}
 	for _, id := range union(lead, rest) {
-		if label, ok := labels[id]; ok {
-			out = append(out, Choice{id, label})
+		if c, ok := picked[id]; ok {
+			out = append(out, c)
 		}
 	}
 	return out, true
 }
 
 var opNames = map[string]string{"eq": "=", "ne": "≠", "gt": ">", "gte": "≧", "lt": "<", "lte": "≦",
-	"contains": "を含む", "starts": "で始まる", "empty": "が空", "not_empty": "が空でない"}
+	"contains": "を含む", "starts": "で始まる", "in": "のいずれか", "empty": "が空", "not_empty": "が空でない"}
 
 func describeView(o *Object, c ViewConfig) string {
 	label := func(id string) string {
@@ -466,6 +471,9 @@ func describeView(o *Object, c ViewConfig) string {
 			switch {
 			case x.Value == nil:
 				value = ""
+			case x.Op == "in":
+				items, _ := x.Value.([]any)
+				value = strings.Join(mappedText(items, f), "・")
 			case x.Value == "@me":
 				value = "自分"
 			case f.Type == TypeUser:
@@ -479,7 +487,7 @@ func describeView(o *Object, c ViewConfig) string {
 					value = f.text(enc)
 				}
 			}
-			if x.Op == "contains" || x.Op == "starts" {
+			if x.Op == "contains" || x.Op == "starts" || x.Op == "in" {
 				return f.Label + "が「" + value + "」" + opNames[x.Op]
 			}
 			return strings.TrimSpace(f.Label + " " + opNames[x.Op] + " " + value)
@@ -493,7 +501,31 @@ func describeView(o *Object, c ViewConfig) string {
 			return label(s.Field)
 		}), "、"))
 	}
-	return strings.Join(parts, " / ")
+	return strings.Join(append(parts, c.describeLook(o)...), " / ")
+}
+
+// mappedText は「のいずれか」の値の一覧を、人が読む文字列にする。
+func mappedText(items []any, f Field) []string {
+	out := []string{}
+	named := 0
+	for _, v := range items {
+		switch enc, err := f.encode(v); {
+		case v == nil:
+			out = append(out, "空")
+		case v == "@me":
+			out = append(out, "自分")
+		case f.Type == TypeUser || f.Type == TypeRelation:
+			named++
+		case f.Type == TypeMultiSelect:
+			out = append(out, f.text(jsonOf([]any{v})))
+		case err == nil:
+			out = append(out, f.text(enc))
+		}
+	}
+	if named > 0 {
+		out = append(out, fmt.Sprintf("指定した%d件", named))
+	}
+	return out
 }
 
 // check は反映後の定義の矛盾と、本番のデータへの影響を調べる。

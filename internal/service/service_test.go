@@ -246,7 +246,7 @@ func TestFilterSortSearch(t *testing.T) {
 		}
 	}
 	for _, q := range []RecordQuery{f(e.title, "gt", "a"), f(e.title, "'; DROP TABLE x", "a"), f("zz", "eq", 1), f(e.amount, "gt", "x"),
-		f(e.amount, "gt", nil), f(e.tags, "eq", "x"), {Sort: []Sort{{Field: e.owner}}}} {
+		f(e.amount, "gt", nil), f(e.tags, "eq", "x"), {Sort: []Sort{{Field: e.tags}}}} {
 		if _, err := e.ListRecords(e.ctx, e.admin, e.app, e.orders, q); err == nil {
 			t.Errorf("%+v は拒否するはず", q)
 		}
@@ -279,9 +279,9 @@ func TestSchemaChanges(t *testing.T) {
 
 	e.code(upd(e.title, Field{Label: "件名", Type: TypeText, Unique: true}), CodeConflict) // 重複あり
 	e.code(upd(e.title, Field{Label: "件名", Type: TypeInteger}), CodeInvalid)
-	keep := Choice{e.choices["未着手"], "未着手"}
+	keep := Choice{ID: e.choices["未着手"], Label: "未着手"}
 	e.code(upd(e.status, Field{Label: "状態", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{keep}}}), CodeConflict) // 使用中
-	e.ok(upd(e.status, Field{Label: "進捗", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{keep, {e.choices["完了"], "終了"}}}}))
+	e.ok(upd(e.status, Field{Label: "進捗", Type: TypeSelect, Options: FieldOptions{Choices: []Choice{keep, {ID: e.choices["完了"], Label: "終了"}}}}))
 	if got := e.get(e.orders, id); got.Values[e.status] != e.choices["完了"] {
 		t.Fatal("ラベル変更で値が変わった")
 	}
