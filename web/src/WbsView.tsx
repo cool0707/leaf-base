@@ -244,6 +244,6 @@ const isFirst = (day: number) => fromDay(day).endsWith('-01')
 function GroupName({ field, value, refs }: { field: Field; value: Value; refs: Record<string, string> }) {
   const text = useValueText()
   if (value === null || value === undefined) return <span className="muted">(空)</span>
-  return asValue(field).type === 'select' ? <Display field={field} value={value} refs={refs} /> : <>{text(field, value, refs)}</>
+  return ['select', 'user'].includes(asValue(field).type) ? <Display field={field} value={value} refs={refs} /> : <>{text(field, value, refs)}</>
 }
 

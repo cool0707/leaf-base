@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { call, get, type DevBranch, type RestorePoint, type SchemaChange, type SchemaDiff } from './api'
-import { dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, useUserName } from './ui'
+import { dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, UserName } from './ui'
 
 const statuses = { open: '作業中', merged: '反映済み', discarded: '破棄' }
 const actions = { CREATE: '追加', UPDATE: '変更', DELETE: '削除' }
@@ -10,7 +10,6 @@ type Takes = Record<string, 'main' | 'branch'>
 export function DevList({ appId, restored }: { appId: string; restored: () => Promise<void> }) {
   const base = `/apps/${appId}/dev-branches`
   const { data, error } = useLoad(() => get<DevBranch[]>(base), [base])
-  const nameOf = useUserName()
   const [creating, setCreating] = useState(false)
   const [shown, setShown] = useState<DevBranch>()
   const [name, setName] = useState('')
@@ -26,8 +25,8 @@ export function DevList({ appId, restored }: { appId: string; restored: () => Pr
             : b.broken ? <>{b.name} <small className="err">ファイルを開けません</small> <button className="danger" onClick={() => { if (confirm(`開発ブランチ「${b.name}」を破棄しますか？`)) call('DELETE', `${base}/${b.id}`).then(() => location.reload(), toastError) }}>破棄</button></>
               : <a href={`#/apps/${appId}@${b.id}`}>{b.name}</a>}</td>
           <td><span className="chip">{statuses[b.status]}</span></td><td>{b.withData ? 'データ込み' : '構造のみ'}</td>
-          <td>{nameOf(b.createdBy)} <small className="muted">{dateTime(b.createdAt)}</small></td>
-          <td>{b.closedAt && <>{nameOf(b.closedBy)} <small className="muted">{dateTime(b.closedAt)}</small></>}</td></tr>)}</tbody></table>}
+          <td><UserName id={b.createdBy} /> <small className="muted">{dateTime(b.createdAt)}</small></td>
+          <td>{b.closedAt && <><UserName id={b.closedBy} /> <small className="muted">{dateTime(b.closedAt)}</small></>}</td></tr>)}</tbody></table>}
       <RestorePoints appId={appId} restored={restored} />
       {shown && <Modal title={`反映した変更: ${shown.name}`} wide onClose={() => setShown(undefined)}><div className="stack">{shown.summary.map(c => <ChangeCard key={c.key} change={c} />)}</div></Modal>}
       {creating && <Modal title="開発ブランチを作成" onClose={() => setCreating(false)}>

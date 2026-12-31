@@ -26,6 +26,7 @@ const paths = {
   check: <path d="m3 8.5 3 3 7-7" />,
   save: <><path d="M3 2.5h8l2.5 2.5v8.5h-11V3z" /><path d="M5 2.5v4h5v-4M5 13.5V9.5h6v4" /></>,
   close: <path d="m4 4 8 8M12 4l-8 8" />,
+  bell: <path d="M8 2a4 4 0 0 0-4 4c0 3.5-1.5 5-1.5 5h11S12 9.5 12 6a4 4 0 0 0-4-4zM6.6 13.5a1.6 1.6 0 0 0 2.8 0" />,
   copy: <><rect x="5" y="5" width="8.5" height="8.5" rx="1" /><path d="M3 11V3h8" /></>,
 } satisfies Record<string, ReactNode>
 

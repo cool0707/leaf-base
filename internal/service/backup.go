@@ -54,7 +54,7 @@ func (s *Service) backup(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	if err := s.core.BackupTo(ctx, filepath.Join(tmp, "core.db")); err != nil {
+	if err := s.backupCore(ctx, tmp); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, final); err != nil {
@@ -71,10 +71,31 @@ func (s *Service) backup(ctx context.Context) (string, error) {
 	return name, pruneBackups(s.backupDir(), s.opts.BackupKeep)
 }
 
+// backupCore は core.db と、そこから参照されるアップロード済みのファイルを取る。
+func (s *Service) backupCore(ctx context.Context, dst string) error {
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	if err := s.core.BackupTo(ctx, filepath.Join(dst, "core.db")); err != nil {
+		return err
+	}
+	src := filepath.Join(s.opts.DataDir, uploadsDir)
+	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return copyTree(src, filepath.Join(dst, uploadsDir))
+}
+
 func copyBackup(src, dst string) error {
 	tmp := dst + ".tmp"
 	defer os.RemoveAll(tmp)
-	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+	if err := copyTree(src, tmp); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -83,14 +104,10 @@ func copyBackup(src, dst string) error {
 			return err
 		}
 		if d.IsDir() {
-			return os.MkdirAll(filepath.Join(tmp, rel), 0o700)
+			return os.MkdirAll(filepath.Join(dst, rel), 0o700)
 		}
-		return copyFile(p, filepath.Join(tmp, rel))
+		return copyFile(p, filepath.Join(dst, rel))
 	})
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
 }
 
 func copyFile(src, dst string) error {

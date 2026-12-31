@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -57,6 +60,35 @@ func TestHTTPFlow(t *testing.T) {
 	call("POST", "/api/login", q(cred), 204)
 	call("POST", "/api/apps", `{"name":"x"}`, 403, "Sec-Fetch-Site", "cross-site")
 	call("POST", "/api/apps", `{`, 400)
+
+	// プロフィール画像
+	call("PUT", "/api/me/avatar-color", `{"color":"#1d63b8"}`, 204)
+	call("PUT", "/api/me/avatar", "x", 400)
+	call("PUT", "/api/me/avatar", strings.Repeat("x", maxAvatar+1), 400)
+	var pic bytes.Buffer
+	jpeg.Encode(&pic, image.NewGray(image.Rect(0, 0, 8, 8)), nil)
+	call("PUT", "/api/me/avatar", pic.String(), 204)
+	var users []service.UserRef
+	list, err := client.Get(srv.URL + "/api/users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	json.NewDecoder(list.Body).Decode(&users)
+	list.Body.Close()
+	avatar := "/api/avatars/" + users[0].ID + "/" + users[0].AvatarFile
+	shown, err := client.Get(srv.URL + avatar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown.Body.Close()
+	if shown.StatusCode != 200 || shown.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("%v", shown)
+	}
+	if res, err := http.Get(srv.URL + avatar); err != nil || res.StatusCode != 401 { // ログインしていない人には見せない
+		t.Fatalf("%v %v", res, err)
+	}
+	call("DELETE", "/api/me/avatar", "", 204)
+	call("GET", avatar, "", 404)
 
 	app := "/api/apps/" + call("POST", "/api/apps", `{"name":"販売"}`, 200)["id"].(string)
 	obj := app + "/objects/" + call("POST", app+"/objects", `{"label":"商品"}`, 200)["id"].(string)

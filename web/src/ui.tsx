@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import { ApiError, type Department, type Me, type Org, type UserRef } from './api'
 
 export interface Session { me: Me; users: UserRef[]; org: Org; refreshUsers: () => void }
@@ -28,7 +28,7 @@ export function usePosition() {
 }
 
 /** 利用者を選ぶ欄の選択肢。同姓同名を見分けられるよう、部署と役職を添える。 */
-export function UserOptions({ selected }: { selected: string | null | undefined }) {
+function UserOptions({ selected }: { selected: string | null | undefined }) {
   const { users } = useSession()
   const position = usePosition()
   return users.filter(u => u.active || u.id === selected).map(u => {
@@ -163,6 +163,31 @@ export function Labeled({ label, required, error, hint, children }: { label: str
       {error && <small className="err" role="alert">{error}</small>}
     </label>
   )
+}
+
+/** 利用者の丸いアイコン。画像がないか読み込めなければ、名前の頭文字を出す。 */
+export function Avatar({ user, color = user.avatarColor }: { user: Pick<UserRef, 'id' | 'displayName'> & Partial<UserRef>; color?: string }) {
+  const [broken, setBroken] = useState<string>()
+  const file = user.avatarFile
+  if (file && file !== broken) return <img className="avatar" src={`/api/avatars/${user.id}/${file}`} alt="" onError={() => setBroken(file)} />
+  return <span className={color ? 'avatar colored' : 'avatar'} style={color ? { '--avatar': color } as CSSProperties : undefined} aria-hidden="true"
+    data-initial={[...user.displayName.trim()][0]?.toUpperCase() ?? '?'} /> // 名前と一緒にコピーされないよう、文字は CSS で出す
+}
+
+/** アイコンを添えた名前。children を渡すと、名前の代わりに表示する。 */
+export function UserName({ id, children }: { id: string | null | undefined; children?: ReactNode }) {
+  const { users } = useSession()
+  const nameOf = useUserName()
+  const user = users.find(u => u.id === id)
+  return <span className="person">{user && <Avatar user={user} />}{children ?? nameOf(id)}</span>
+}
+
+/** 利用者を選ぶ欄。選択肢には画像を出せないので、選んだ人のアイコンだけを欄の中に重ねる。 */
+export function UserSelect({ value, empty = '', onChange, ...rest }: { value: string; empty?: string; onChange: (id: string | null) => void } & Omit<ComponentProps<'select'>, 'value' | 'onChange'>) {
+  const { users } = useSession()
+  const user = users.find(u => u.id === value)
+  return <span className={user ? 'user-select picked' : 'user-select'}>{user && <Avatar user={user} />}
+    <select {...rest} value={value} onChange={e => onChange(e.target.value || null)}><option value="">{empty}</option><UserOptions selected={value} /></select></span>
 }
 
 export const dateTime = (iso: string) =>

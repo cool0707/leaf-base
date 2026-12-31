@@ -5,13 +5,15 @@ import { call, can, get, setUnauthorizedHandler, type AppInfo, type AuthMethods,
 import { AppPage } from './AppPage'
 import { AppSearch } from './AppSearch'
 import { Directory } from './Directory'
-import { Login, LoginMethods } from './Login'
+import { Login } from './Login'
 import { OrgPage } from './Org'
+import { Settings } from './Settings'
 import { Setup, setupDone } from './Setup'
 import { Tasks } from './Tasks'
+import { Icon } from './icons'
 import './styles.css'
 import { ColorPicker, standard } from './theme'
-import { dateTime, Form, go, Labeled, Modal, Pending, SessionContext, toast, toastError, Toasts, useLoad, useSession } from './ui'
+import { Avatar, dateTime, Form, go, Labeled, Modal, Pending, SessionContext, toastError, Toasts, useLoad, useSession } from './ui'
 
 function Root() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'ready' | 'error'>('loading')
@@ -45,10 +47,8 @@ function Root() {
 const readRoute = () => location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
 
 function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) {
-  const { me } = useSession()
+  const { me, users } = useSession()
   const [route, setRoute] = useState(readRoute)
-  const [changing, setChanging] = useState(false)
-  const [linking, setLinking] = useState(false)
   useEffect(() => {
     const on = () => setRoute(readRoute())
     addEventListener('hashchange', on)
@@ -63,19 +63,18 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
           {can(me, 'system.admin') && <a href="#/admin" aria-current={page === 'admin' ? 'page' : undefined}>管理</a>}</nav>
         {page === 'apps' && a && <AppSearch key={a} appId={a} />}
         <Notifications />
-        <Menu label={me.displayName}><div>
-          {(auth.oidc || auth.ad) && <button onClick={() => setLinking(true)}>ログイン方法</button>}
-          <button onClick={() => setChanging(true)}>パスワード変更</button>
+        <Menu name={me.displayName} label={<Avatar user={users.find(u => u.id === me.id) ?? me} />}><div>
+          <strong className="who">{me.displayName}</strong>
+          <button onClick={e => { e.currentTarget.closest('details')!.open = false; go('/settings') }}>ユーザー設定</button>
           <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></Menu>
       </header>
-      {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'admin' ? (a === 'org' ? <OrgPage /> : a === 'directory' && auth.ad ? <Directory /> : <Admin directory={!!auth.ad} />) : <Home />}
-      {changing && <PasswordModal onClose={() => setChanging(false)} />}
-      {linking && <LoginMethods auth={auth} onClose={() => setLinking(false)} />}
+      {page === 'apps' && a ? <AppPage key={a} appId={a} objectId={b} sub={c} /> : page === 'tasks' ? <Tasks /> : page === 'settings' ? <Settings auth={auth} /> : page === 'admin' ? (a === 'org' ? <OrgPage /> : a === 'directory' && auth.ad ? <Directory /> : <Admin directory={!!auth.ad} />) : <Home />}
     </div>
   )
 }
 
-function Menu({ label, children }: { label: ReactNode; children: ReactNode }) {
+// 見出しはアイコンだけなので、何のメニューかを name で伝える
+function Menu({ name, label, children }: { name: string; label: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDetailsElement>(null)
   useEffect(() => { // 画面の移動と、外側のクリックで閉じる
     const close = () => { if (ref.current) ref.current.open = false }
@@ -84,20 +83,7 @@ function Menu({ label, children }: { label: ReactNode; children: ReactNode }) {
     addEventListener('pointerdown', outside)
     return () => { removeEventListener('hashchange', close); removeEventListener('pointerdown', outside) }
   }, [])
-  return <details className="menu" ref={ref}><summary>{label}</summary>{children}</details>
-}
-
-function PasswordModal({ onClose }: { onClose: () => void }) {
-  const [current, setCurrent] = useState('')
-  const [next, setNext] = useState('')
-  return (
-    <Modal title="パスワード変更" onClose={onClose}>
-      <Form submit="変更" onSubmit={async () => { await call('PUT', '/me/password', { current, next }); toast('変更しました。もう一度ログインしてください'); await get('/me').catch(() => {}) }}>
-        <Labeled label="現在のパスワード"><input type="password" autoComplete="current-password" required value={current} onChange={e => setCurrent(e.target.value)} /></Labeled>
-        <Labeled label="新しいパスワード" hint="10文字以上"><input type="password" autoComplete="new-password" minLength={10} required value={next} onChange={e => setNext(e.target.value)} /></Labeled>
-      </Form>
-    </Modal>
-  )
+  return <details className="menu" ref={ref}><summary aria-label={name} title={name}>{label}</summary>{children}</details>
 }
 
 function Notifications() {
@@ -105,7 +91,7 @@ function Notifications() {
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) void reload() }, 30000); return () => clearInterval(t) }, [reload])
   const read = (id: string) => call('POST', '/notifications/read', { id }).then(reload, toastError)
   return (
-    <Menu label={<>通知{!!data?.unread && <b className="badge">{data.unread}</b>}</>}>
+    <Menu name={data?.unread ? `通知（未読${data.unread}件）` : '通知'} label={<><Icon name="bell" />{!!data?.unread && <b className="badge">{data.unread > 99 ? '99+' : data.unread}</b>}</>}>
       <div className="notices">
         {!!data?.unread && <button onClick={() => read('')}>すべて既読にする</button>}
         {data?.items.length === 0 && <p className="muted pad">通知はありません</p>}

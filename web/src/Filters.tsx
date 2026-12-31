@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { type Field, type FieldValues, type Filter, type Obj, type Value } from './api'
 import { asValue, ChoiceChip, FieldInput, isNumeric, normalize, useValueText } from './fields'
 import { Icon } from './icons'
-import { Pending, useLoad } from './ui'
+import { Pending, useLoad, UserName } from './ui'
 
 const opLabels: Record<string, string> = {
   contains: 'を含む', starts: 'で始まる', eq: 'と等しい', ne: 'と異なる', gt: 'より大きい', gte: '以上', lt: 'より小さい', lte: '以下', empty: 'が空', not_empty: 'が空でない', in: 'のいずれか',
@@ -49,7 +49,7 @@ export function ValueList({ field, value, load, onChange, refresh }: { field: Fi
       <div className="list">{data.values.map(x => {
         const v = key(x.value)
         return <label key={v ?? '\0'} className="check"><input type="checkbox" checked={value.includes(v)} onChange={e => toggle(v, e.target.checked)} />
-          <span className="grow">{v !== null && (f.type === 'select' || f.type === 'multiselect') ? <ChoiceChip field={f} id={v} /> : name(v, data.refs)}</span><small className="muted">{x.count.toLocaleString()}</small></label>
+          <span className="grow">{v !== null && (f.type === 'select' || f.type === 'multiselect') ? <ChoiceChip field={f} id={v} /> : v !== null && f.type === 'user' ? <UserName id={v} /> : name(v, data.refs)}</span><small className="muted">{x.count.toLocaleString()}</small></label>
       })}
         {!contains && value.filter(v => !data.values.some(x => key(x.value) === v)).map(v => <label key={v ?? '\0'} className="check"><input type="checkbox" checked onChange={() => toggle(v, false)} /><span className="grow">{name(v, data.refs)}</span>{!data.more && <small className="muted">0</small>}</label>)}
         {data.values.length === 0 && <small className="muted">該当なし</small>}</div>

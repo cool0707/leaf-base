@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { get, type Field, type FieldValues, type Filter, type Rec, type RecPage, type Value } from './api'
 import { asValue, ChoiceChip, Display, isComputed, Mark, useValueText } from './fields'
 import type { ListProps } from './list'
-import { Pending, useLoad } from './ui'
+import { Pending, useLoad, UserName } from './ui'
 import { shownFields, titleField } from './view'
 
 const STEP = 50, MOST = 1000
@@ -70,7 +70,7 @@ function Lanes(p: ListProps & { group: Field }) {
     return <section key={key} className={'lane' + (over === key ? ' over' : '')} aria-label={v === null ? '(空)' : show(f, v, {})}
       onDragOver={e => { if (movable && drag.current) { e.preventDefault(); if (over !== key) setOver(key) } }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setOver(undefined) }}
       onDrop={e => { e.preventDefault(); void drop(v) }}>
-      <header className="row between">{v === null ? <span className="muted">(空)</span> : f.type === 'select' ? <ChoiceChip field={f} id={String(v)} /> : <strong>{show(f, v, {})}</strong>}<small className="muted">{(counts.get(v as string | null | boolean) ?? 0).toLocaleString()}</small></header>
+      <header className="row between">{v === null ? <span className="muted">(空)</span> : f.type === 'select' ? <ChoiceChip field={f} id={String(v)} /> : <strong>{f.type === 'user' ? <UserName id={String(v)} /> : show(f, v, {})}</strong>}<small className="muted">{(counts.get(v as string | null | boolean) ?? 0).toLocaleString()}</small></header>
       <Lane {...p} condition={condition} filters={filters} reload={moved} onDrag={movable ? rec => { drag.current = { rec, from: v } } : undefined} skip={object.fields.find(x => x.id === group.id)} />
     </section>
   })}</div>

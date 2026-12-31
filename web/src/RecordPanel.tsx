@@ -3,7 +3,7 @@ import { ApiError, call, get, type AppInfo, type Branch, type Change, type Field
 import { publish, recordTabs, Slot } from './extensions'
 import { defaultValues, Display, FieldInput, isComputed, normalize, same } from './fields'
 import { TaskForm, TaskList } from './Tasks'
-import { dateTime, go, isDev, message, Pending, toast, toastError, useLoad, useSession, useUserName } from './ui'
+import { dateTime, go, isDev, message, Pending, toast, toastError, useLoad, useSession, UserName, useUserName } from './ui'
 
 interface Props { app: AppInfo; object: Obj; schema: Schema; recordId?: string; branch?: Branch; editable: boolean; onClose: () => void; onSaved: () => void }
 
@@ -117,9 +117,8 @@ const actions: Record<string, string> = { CREATE: '作成', UPDATE: '更新', DE
 
 function History({ url, object, refs }: { url: string; object: Obj; refs: Record<string, string> }) {
   const { data, error } = useLoad(() => get<Change[]>(url), [url])
-  const nameOf = useUserName()
   if (!data) return <Pending error={error} />
-  return <ol className="history">{data.map(c => <li key={c.seq}><strong>{actions[c.action]}</strong> {nameOf(c.actorId)}{c.branch && <span className="chip">ブランチ: {c.branch}</span>} <small className="muted">{dateTime(c.createdAt)}</small>
+  return <ol className="history">{data.map(c => <li key={c.seq}><strong>{actions[c.action]}</strong> <UserName id={c.actorId} />{c.branch && <span className="chip">ブランチ: {c.branch}</span>} <small className="muted">{dateTime(c.createdAt)}</small>
     <ul>{object.fields.filter(f => c.changes[f.id]).map(f => <li key={f.id}>{f.label}: {c.action === 'UPDATE' && <><del><Display field={f} value={c.changes[f.id]!.old ?? null} refs={refs} /></del> → </>}
       <Display field={f} value={c.changes[f.id]!.new} refs={refs} /></li>)}</ul></li>)}</ol>
 }

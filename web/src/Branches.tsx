@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { call, get, type AppInfo, type Branch, type Diff, type DiffCell, type DiffEntry, type Field, type Filter, type Obj, type Schema, type Value } from './api'
 import { Display, FieldInput, isComputed, isNumeric } from './fields'
 import { Grid } from './Grid'
-import { BranchContext, dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, useSession, useUserName } from './ui'
+import { BranchContext, dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, useSession, UserName, useUserName } from './ui'
 
 const statuses = { draft: '下書き', in_review: 'レビュー中', merged: '反映済み', discarded: '破棄' }
 const actionLabels = { CREATE: '追加', UPDATE: '変更', DELETE: '削除' }
@@ -12,7 +12,6 @@ const isOpen = (b: Branch) => b.status === 'draft' || b.status === 'in_review'
 export function BranchList({ app, object }: { app: AppInfo; object: Obj }) {
   const base = `/apps/${app.id}/objects/${object.id}/branches`
   const { data, error } = useLoad(() => get<Branch[]>(base), [base])
-  const nameOf = useUserName()
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const canDraft = app.canDraft && !object.readOnly
@@ -25,7 +24,7 @@ export function BranchList({ app, object }: { app: AppInfo; object: Obj }) {
       <p className="muted">本番のデータを変えずに、まとめて下書き・確認してから反映できます。</p>
       {data.length > 0 && <table className="plain"><thead><tr><th>名前</th><th>状態</th><th>変更</th><th>作成</th></tr></thead><tbody>
         {data.map(b => <tr key={b.id}><td><a href={'#' + link(b.id) + (isOpen(b) ? '' : '/review')}>{b.name}</a></td><td><span className="chip">{statuses[b.status]}</span></td>
-          <td>{counts(b)}</td><td>{nameOf(b.createdBy)} <small className="muted">{dateTime(b.createdAt)}</small></td></tr>)}</tbody></table>}
+          <td>{counts(b)}</td><td><UserName id={b.createdBy} /> <small className="muted">{dateTime(b.createdAt)}</small></td></tr>)}</tbody></table>}
       {creating && <Modal title="ブランチを作成" onClose={() => setCreating(false)}>
         <Form submit="作成" onSubmit={async () => go(link((await call<{ id: string }>('POST', base, { name })).id))}>
           <Labeled label="ブランチ名" required hint="例: 4月の価格改定"><input required autoFocus value={name} onChange={e => setName(e.target.value)} /></Labeled>

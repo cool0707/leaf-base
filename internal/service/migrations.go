@@ -164,6 +164,10 @@ CREATE TABLE access_rules (
 `, `
 -- アプリの画面のキーカラー(#rrggbb)。空なら標準の色。
 ALTER TABLE apps ADD COLUMN color TEXT NOT NULL DEFAULT '';
+`, `
+-- 丸いアイコンの背景色(#rrggbb)と、プロフィール画像のファイル名。どちらも空なら標準の表示。
+ALTER TABLE users ADD COLUMN avatar_color TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN avatar_file TEXT NOT NULL DEFAULT '';
 `}
 
 var appMigrations = []string{`

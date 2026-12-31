@@ -74,7 +74,7 @@ export interface DevBranch {
   createdBy: string; createdAt: string; closedBy: string | null; closedAt: string | null
 }
 export interface RestorePoint { name: string; createdAt: string; kind: 'merge' | 'restore'; branch?: string; bytes: number }
-export interface UserRef { id: string; displayName: string; active: boolean; departmentId: string; title: string }
+export interface UserRef { id: string; displayName: string; active: boolean; departmentId: string; title: string; avatarColor: string; avatarFile: string }
 /** 部署の段階(局・部・課など)。並び順が上下関係を表す。 */
 export interface OrgLevel { id: string; name: string }
 /** 接続の受け付け方。fixed は起動時の引数で決められていて、画面から変えられないこと、console は画面を閉じると止まることを表す。 */
@@ -118,8 +118,8 @@ export async function call<T = void>(method: string, path: string, body?: unknow
   try {
     res = await fetch('/api' + path, {
       method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined ? {} : body instanceof Blob ? { 'Content-Type': body.type } : { 'Content-Type': 'application/json' },
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
     })
   } catch {
     throw new ApiError('network', 'サーバーに接続できません')

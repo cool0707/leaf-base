@@ -65,6 +65,7 @@ type Service struct {
 	hashSlots      chan struct{}
 	wake           chan struct{}
 	backupMu       sync.Mutex
+	uploadMu       sync.Mutex // アップロードされたファイルとDBを、食い違ったままバックアップしない
 	devMu          sync.Mutex // 開発ブランチの反映と破棄を同時に行わない
 }
 
