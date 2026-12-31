@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { call, type Field, type Obj, type Schema } from './api'
 import { FieldForm, FieldSummary } from './FieldForm'
 import { typeLabels } from './fields'
-import { Form, go, isDev, Labeled, toast, toastError } from './ui'
+import { BackLink, Form, go, isDev, Labeled, toast, toastError } from './ui'
 
 export function SchemaEditor({ appId, object, schema, reload }: { appId: string; object: Obj; schema: Schema; reload: () => Promise<void> }) {
   const base = `/apps/${appId}/objects/${object.id}`
@@ -20,7 +20,7 @@ export function SchemaEditor({ appId, object, schema, reload }: { appId: string;
   }
   return (
     <div className="page">
-      <a href={`#/apps/${appId}/${object.id}`}>← 一覧に戻る</a>
+      <BackLink to={`/apps/${appId}/${object.id}`} label="一覧に戻る" />
       <h1>{object.label}の設定</h1>
       <Form submit="保存" onSubmit={async () => { await call('PUT', base, { label, description, titleFieldId }); await reload(); toast('保存しました') }}
         extra={<button type="button" className="danger" onClick={() => {
