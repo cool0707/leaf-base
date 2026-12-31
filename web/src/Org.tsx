@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { call, type Department, type Org, type OrgLevel, type User, get } from './api'
-import { Form, Labeled, Modal, orgTree, Pending, toast, toastError, useLoad, useSession } from './ui'
+import { BackLink, Form, Labeled, Modal, orgTree, Pending, toast, toastError, useLoad, useSession } from './ui'
 
 export function OrgPage() {
   const { org, refreshUsers } = useSession()
@@ -16,7 +16,8 @@ export function OrgPage() {
   }
   return (
     <main className="page">
-      <div className="row between"><h1>部署</h1><a href="#/admin">管理に戻る</a></div>
+      <BackLink to="/admin" label="管理に戻る" />
+      <h1>部署</h1>
       <div className="row between"><p className="muted">段階: {org.levels.map(l => l.name).join(' › ')}</p>
         <div className="row"><button onClick={() => setLevels(true)}>段階を変更</button><button className="primary" onClick={() => add()}>部署を追加</button></div></div>
       {org.departments.length === 0 ? <p className="muted">部署はまだありません</p> : <table className="plain" aria-label="部署"><thead><tr><th>部署</th><th>段階</th><th className="num">所属</th><th /></tr></thead><tbody>

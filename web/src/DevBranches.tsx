@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { call, get, type DevBranch, type RestorePoint, type SchemaChange, type SchemaDiff } from './api'
-import { dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, UserName } from './ui'
+import { BackLink, dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, UserName } from './ui'
 
 const statuses = { open: '作業中', merged: '反映済み', discarded: '破棄' }
 const actions = { CREATE: '追加', UPDATE: '変更', DELETE: '削除' }
@@ -66,9 +66,10 @@ export function DevBar({ appId, review }: { appId: string; review: boolean }) {
   const b = data?.find(x => x.id === id)
   return (
     <div className="branchbar dev">
+      <BackLink to={`/apps/${main}`} label="本番に戻る" />
       <strong>開発ブランチ: {b?.name}</strong><span className="chip">{b?.withData ? 'データ込み' : '構造のみ'}</span><span className="muted">ここでの操作は本番に影響しません</span><span className="grow" />
       <a href={`#/apps/${appId}`} aria-current={!review}>編集</a><a href={`#/apps/${appId}/_dev`} aria-current={review}>差分と反映</a>
-      <a href={`#/apps/${main}/_dev`}>ブランチ一覧</a><a href={`#/apps/${main}`}>本番に戻る</a>
+      <a href={`#/apps/${main}/_dev`}>ブランチ一覧</a>
     </div>
   )
 }

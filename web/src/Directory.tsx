@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { call, get, type DirectoryCatalog, type DirectoryCondition, type DirectoryRule, type DirectorySettings, type DirectoryTest, type DepartmentSource, type Role } from './api'
-import { Form, Labeled, Pending, toast, useLoad, useSession } from './ui'
+import { BackLink, Form, Labeled, Pending, toast, useLoad, useSession } from './ui'
 
 /** 選択肢に最初から出す属性。これ以外も、名前を入力すれば使える。 */
 const attributeLabels: Record<string, string> = {
@@ -93,7 +93,8 @@ function Editor({ initial, roles }: { initial: DirectorySettings; roles: Role[] 
   const isAdmin = (id: string) => roles.find(r => r.id === id)?.permissions.some(p => p.action === 'system.admin')
   return (
     <main className="page directory">
-      <div className="row between"><h1>Active Directoryとの対応</h1><a href="#/admin">管理に戻る</a></div>
+      <BackLink to="/admin" label="管理に戻る" />
+      <h1>Active Directoryとの対応</h1>
 
       <section className="sheet"><h2>候補の読み込み</h2>
         <p className="muted">グループや部署などを一覧から選べるよう、あなたのWindowsアカウントでADを読みます。パスワードは保存しません。</p>

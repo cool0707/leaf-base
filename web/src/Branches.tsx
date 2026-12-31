@@ -43,14 +43,15 @@ export function BranchPage({ app, object, schema, branchId, sub, reloadSchema }:
   const ctx = useMemo(() => ({ objectId: object.id, branchId }), [object.id, branchId])
   if (!data) return <Pending error={error} />
   const review = sub === 'review' || !isOpen(data)
-  const path = `#/apps/${app.id}/${object.id}`
+  const path = `/apps/${app.id}/${object.id}`
   return (
     <BranchContext value={ctx}>
       <div className="branchbar">
+        <BackLink to={path} label="本番に戻る" />
         <strong>ブランチ: {data.name}</strong><span className="chip">{statuses[data.status]}</span><span>{counts(data)}</span><span className="grow" />
-        {isOpen(data) && <a href={`${path}~${branchId}`} aria-current={!review}>データ</a>}
-        <a href={`${path}~${branchId}/review`} aria-current={review}>差分と反映</a>
-        <a href={`${path}/branches`}>ブランチ一覧</a><a href={path}>本番に戻る</a>
+        {isOpen(data) && <a href={`#${path}~${branchId}`} aria-current={!review}>データ</a>}
+        <a href={`#${path}~${branchId}/review`} aria-current={review}>差分と反映</a>
+        <a href={`#${path}/branches`}>ブランチ一覧</a>
       </div>
       {review ? <Review app={app} object={object} url={`${url}/${branchId}`} changed={reload} />
         : <Grid app={app} object={object} schema={schema} recordId={sub} reloadSchema={reloadSchema} branch={data} onChanged={() => void reload()} />}
