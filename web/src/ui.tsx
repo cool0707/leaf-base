@@ -165,6 +165,9 @@ export function Labeled({ label, required, error, hint, children }: { label: str
   )
 }
 
+/** 名前の頭文字を入れた丸いアイコン。 */
+export const Avatar = ({ name }: { name: string }) => <span className="avatar" aria-hidden="true">{[...name.trim()][0]?.toUpperCase() ?? '?'}</span>
+
 export const dateTime = (iso: string) =>
   new Date(iso).toLocaleString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 
