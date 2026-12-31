@@ -1,5 +1,7 @@
 // アプリごとのキーカラー。保存するのは1色だけで、ボタンや背景などの色は styles.css が --key から作る。
-import { useLayoutEffect, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ColorPanel } from './ColorPanel'
+import { Popover } from './ui'
 
 export const standard = '#2f7d4f'
 const presets = [['緑(標準)', ''], ['青緑', '#0f766e'], ['青', '#1d63b8'], ['紺', '#2a4374'], ['紫', '#6b46b5'], ['ピンク', '#b0306e'], ['赤', '#b3322b'], ['オレンジ', '#a94c08'], ['茶', '#7a5230'], ['灰', '#4f5b66']] as const
@@ -24,12 +26,15 @@ type Preset = readonly [name: string, color: string]
 export const avatarPresets: readonly Preset[] = [['白(標準)', ''], ['緑', standard], ...presets.slice(1)]
 
 export function ColorPicker({ value, onChange, legend = 'キーカラー', presets: list = presets, base = standard }: { value: string; onChange: (v: string) => void; legend?: string; presets?: readonly Preset[]; base?: string }) {
+  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
   const custom = !list.some(([, c]) => c === value)
   return <fieldset className="colors"><legend>{legend}</legend>
     <div className="row">
       {list.map(([name, c]) => <label key={name} title={name}><input type="radio" name="key-color" aria-label={name} checked={c === value} onChange={() => onChange(c)} style={{ background: c || base }} /></label>)}
-      <label className={'custom' + (custom ? ' on' : '')}><input type="color" aria-label="ほかの色" value={value || base} onChange={e => onChange(e.target.value)} />ほかの色</label>
+      <button ref={button} type="button" className={'custom' + (custom ? ' on' : '')} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}><span className="swatch" style={custom ? { background: value } : undefined} />ほかの色</button>
     </div>
+    {open && button.current && <Popover anchor={button.current} label="ほかの色" onClose={() => setOpen(false)}><ColorPanel value={value || base} onChange={onChange} /></Popover>}
     <small className="muted">明るい色を選んでも、文字が読めるように濃くして使います</small>
   </fieldset>
 }
