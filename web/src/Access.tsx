@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { call, get, type AccessRule, type AccessSettings, type Field, type Obj } from './api'
 import { isComputed, typeLabels } from './fields'
-import { Pending, toast, toastError, useLoad } from './ui'
+import { BackLink, Pending, toast, toastError, useLoad } from './ui'
 
 type Level = 'read' | 'write'
 /** 対象(空文字はテーブル全体)ごとの設定。ないものは制限なし。 */
@@ -58,7 +58,7 @@ function Editor({ appId, object, roles: all, initial, saved }: { appId: string; 
   }
   return (
     <div className="page access">
-      <a href={`#/apps/${appId}/${object.id}/settings`}>← 項目の設定に戻る</a>
+      <BackLink to={`/apps/${appId}/${object.id}/settings`} label="項目の設定に戻る" />
       <div className="row between"><h1>{object.label}の権限</h1><button className="primary" disabled={!dirty || busy} onClick={save}>保存</button></div>
       <ul className="muted notes">
         <li>「制限しない」のところは、アプリの権限がそのまま使われます。制限しても、アプリの権限より広がることはありません。</li>

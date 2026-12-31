@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { call, get, type AppInfo, type Branch, type Diff, type DiffCell, type DiffEntry, type Field, type Filter, type Obj, type Schema, type Value } from './api'
 import { Display, FieldInput, isComputed, isNumeric } from './fields'
 import { Grid } from './Grid'
-import { BranchContext, dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, useSession, UserName, useUserName } from './ui'
+import { BackLink, BranchContext, dateTime, Form, go, Labeled, Modal, Pending, toast, toastError, useLoad, useSession, UserName, useUserName } from './ui'
 
 const statuses = { draft: '下書き', in_review: 'レビュー中', merged: '反映済み', discarded: '破棄' }
 const actionLabels = { CREATE: '追加', UPDATE: '変更', DELETE: '削除' }
@@ -19,7 +19,7 @@ export function BranchList({ app, object }: { app: AppInfo; object: Obj }) {
   if (!data) return <Pending error={error} />
   return (
     <div className="page">
-      <a href={`#/apps/${app.id}/${object.id}`}>← 一覧に戻る</a>
+      <BackLink to={`/apps/${app.id}/${object.id}`} label="一覧に戻る" />
       <div className="row between"><h1>{object.label}のデータブランチ</h1>{canDraft && <button className="primary" onClick={() => setCreating(true)}>+ ブランチを作成</button>}</div>
       <p className="muted">本番のデータを変えずに、まとめて下書き・確認してから反映できます。</p>
       {data.length > 0 && <table className="plain"><thead><tr><th>名前</th><th>状態</th><th>変更</th><th>作成</th></tr></thead><tbody>

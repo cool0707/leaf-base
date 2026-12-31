@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import { ApiError, type Department, type Me, type Org, type UserRef } from './api'
+import { Icon } from './icons'
 
 export interface Session { me: Me; users: UserRef[]; org: Org; refreshUsers: () => void }
 export const SessionContext = createContext<Session>(null!)
@@ -134,6 +135,21 @@ export function Popover({ anchor, onClose, label, className = '', children }: { 
   }, [anchor])
   return <div ref={ref} tabIndex={-1} role="dialog" aria-label={label} className={'popover ' + className}
     onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); anchor.focus() } }}>{children}</div>
+}
+
+/** 丸に矢印の「戻る」リンク。行き先の名前は、ホバー・キーボードのフォーカス・長押しのときだけ出す。 */
+export function BackLink({ to, label }: { to: string; label: string }) {
+  const [held, setHeld] = useState(false)
+  const timer = useRef(0)
+  const touching = useRef(false)
+  const later = (value: boolean, ms: number) => { clearTimeout(timer.current); timer.current = window.setTimeout(() => setHeld(value), ms) }
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const release = () => { touching.current = false; later(false, held ? 1500 : 0) } // 指を離しても、読めるようにしばらく残す
+  return <a className={held ? 'back held' : 'back'} href={'#' + to} aria-label={label} draggable={false}
+    onPointerDown={e => { if (e.pointerType !== 'mouse') { touching.current = true; setHeld(false); later(true, 450) } }}
+    onPointerUp={release} onPointerCancel={release}
+    onContextMenu={e => { if (touching.current) { e.preventDefault(); clearTimeout(timer.current); setHeld(true) } }} // 長押しでブラウザーのメニューを出さない
+    onClick={e => { if (held) e.preventDefault() }}><Icon name="left" /><span className="tip" aria-hidden="true">{label}</span></a>
 }
 
 /** 送信中の二重送信を防ぎ、失敗を表示するフォーム。 */
