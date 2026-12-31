@@ -122,13 +122,15 @@ export function Popover({ anchor, onClose, label, className = '', children }: { 
   useEffect(() => {
     const outside = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node)) close.current() }
     const leave = () => close.current()
+    // スマホでは、入力欄に触れてキーボードが出るだけでも resize が起きることがある
+    const resized = () => { const el = document.activeElement; if (!(el instanceof HTMLInputElement && ref.current?.contains(el))) leave() }
     // 押したボタンが消えてフォーカスが外れたときも、Esc で閉じられるようにする
     const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape' && document.activeElement === document.body) { close.current(); anchor.focus() } }
     addEventListener('keydown', key)
     addEventListener('pointerdown', outside, true)
     addEventListener('hashchange', leave)
-    addEventListener('resize', leave)
-    return () => { removeEventListener('pointerdown', outside, true); removeEventListener('keydown', key); removeEventListener('hashchange', leave); removeEventListener('resize', leave) }
+    addEventListener('resize', resized)
+    return () => { removeEventListener('pointerdown', outside, true); removeEventListener('keydown', key); removeEventListener('hashchange', leave); removeEventListener('resize', resized) }
   }, [anchor])
   return <div ref={ref} tabIndex={-1} role="dialog" aria-label={label} className={'popover ' + className}
     onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); anchor.focus() } }}>{children}</div>
