@@ -9,6 +9,7 @@ import { Login, LoginMethods } from './Login'
 import { OrgPage } from './Org'
 import { Setup, setupDone } from './Setup'
 import { Tasks } from './Tasks'
+import { Icon } from './icons'
 import './styles.css'
 import { ColorPicker, standard } from './theme'
 import { dateTime, Form, go, Labeled, Modal, Pending, SessionContext, toast, toastError, Toasts, useLoad, useSession } from './ui'
@@ -63,7 +64,8 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
           {can(me, 'system.admin') && <a href="#/admin" aria-current={page === 'admin' ? 'page' : undefined}>管理</a>}</nav>
         {page === 'apps' && a && <AppSearch key={a} appId={a} />}
         <Notifications />
-        <Menu label={me.displayName}><div>
+        <Menu name={me.displayName} label={<span className="avatar">{initial(me.displayName)}</span>}><div>
+          <strong className="who">{me.displayName}</strong>
           {(auth.oidc || auth.ad) && <button onClick={() => setLinking(true)}>ログイン方法</button>}
           <button onClick={() => setChanging(true)}>パスワード変更</button>
           <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></Menu>
@@ -75,7 +77,10 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
   )
 }
 
-function Menu({ label, children }: { label: ReactNode; children: ReactNode }) {
+const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?'
+
+// 見出しはアイコンだけなので、何のメニューかを name で伝える
+function Menu({ name, label, children }: { name: string; label: ReactNode; children: ReactNode }) {
   const ref = useRef<HTMLDetailsElement>(null)
   useEffect(() => { // 画面の移動と、外側のクリックで閉じる
     const close = () => { if (ref.current) ref.current.open = false }
@@ -84,7 +89,7 @@ function Menu({ label, children }: { label: ReactNode; children: ReactNode }) {
     addEventListener('pointerdown', outside)
     return () => { removeEventListener('hashchange', close); removeEventListener('pointerdown', outside) }
   }, [])
-  return <details className="menu" ref={ref}><summary>{label}</summary>{children}</details>
+  return <details className="menu" ref={ref}><summary aria-label={name} title={name}>{label}</summary>{children}</details>
 }
 
 function PasswordModal({ onClose }: { onClose: () => void }) {
@@ -105,7 +110,7 @@ function Notifications() {
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) void reload() }, 30000); return () => clearInterval(t) }, [reload])
   const read = (id: string) => call('POST', '/notifications/read', { id }).then(reload, toastError)
   return (
-    <Menu label={<>通知{!!data?.unread && <b className="badge">{data.unread}</b>}</>}>
+    <Menu name={data?.unread ? `通知（未読${data.unread}件）` : '通知'} label={<><Icon name="bell" />{!!data?.unread && <b className="badge">{data.unread > 99 ? '99+' : data.unread}</b>}</>}>
       <div className="notices">
         {!!data?.unread && <button onClick={() => read('')}>すべて既読にする</button>}
         {data?.items.length === 0 && <p className="muted pad">通知はありません</p>}
