@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { call, get, type AppInfo, type LoginMethod, type Permission, type Role, type ServerInfo, type User } from './api'
 import { ServerForm, ServerURLs } from './Setup'
-import { Form, go, Labeled, Modal, orgTree, Pending, toast, toastError, useLoad, usePosition, useSession } from './ui'
+import { Avatar, Form, go, Labeled, Modal, orgTree, Pending, toast, toastError, useLoad, usePosition, useSession } from './ui'
 
 const actionLabels: Record<string, string> = { 'record.read': '閲覧', 'branch.write': '閲覧・ブランチで編集', 'record.write': '閲覧・編集', 'branch.merge': '閲覧・ブランチの承認', 'app.manage': 'アプリの管理', 'system.admin': 'システム管理' }
 
@@ -24,8 +24,8 @@ export function Admin({ directory }: { directory: boolean }) {
   return (
     <main className="page">
       <div className="row between"><h1>ユーザー</h1><button className="primary" onClick={() => setUser('new')}>ユーザーを追加</button></div>
-      <table className="plain"><thead><tr><th>表示名</th><th>メールアドレス</th><th>ロール</th><th>ログイン方法</th><th>状態</th><th /></tr></thead><tbody>
-        {users.map(u => <tr key={u.id}><td>{u.displayName}{position(u) && <div className="muted">{position(u)}</div>}</td><td>{u.email}</td><td>{[...u.roleIds.map(id => roleName(id)), ...u.autoRoleIds.map(id => roleName(id) + '(自動)')].join('、')}</td>
+      <table className="plain users"><thead><tr><th>表示名</th><th>メールアドレス</th><th>ロール</th><th>ログイン方法</th><th>状態</th><th /></tr></thead><tbody>
+        {users.map(u => <tr key={u.id}><td><div className="row"><Avatar user={u} /><div>{u.displayName}{position(u) && <div className="muted">{position(u)}</div>}</div></div></td><td>{u.email}</td><td>{[...u.roleIds.map(id => roleName(id)), ...u.autoRoleIds.map(id => roleName(id) + '(自動)')].join('、')}</td>
           <td>{u.logins.map(l => loginLabels[l]).join('、') || 'なし'}</td><td>{u.active ? '有効' : '無効'}</td><td className="row end"><button onClick={() => setUser(u)}>編集</button></td></tr>)}</tbody></table>
       <div className="row between"><h1>ロール</h1><button onClick={() => setRole({ id: '', name: '', permissions: [] })}>ロールを追加</button></div>
       <table className="plain"><tbody>{roles.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.permissions.map(p => <span className="chip" key={p.appId + p.action}>{p.action === 'system.admin' ? '' : appName(p.appId) + ': '}{actionLabels[p.action]}</span>)}</td>

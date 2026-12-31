@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { get, type Field, type FieldType, type RecPage, type Value, type Values } from './api'
 import { formatNumber, formatText, formatTime, localTime, shift } from './format'
 import { split } from './match'
-import { BranchContext, dateTime, UserOptions, useUserName } from './ui'
+import { BranchContext, dateTime, UserName, UserSelect, useUserName } from './ui'
 
 export const typeLabels: Record<FieldType, string> = {
   text: '文字列(1行)', longtext: '文字列(複数行)', integer: '整数', decimal: '小数・金額', boolean: 'チェック',
@@ -81,6 +81,7 @@ export function Display({ field: original, value, refs }: { field: Field; value:
   if (field.type === 'multiselect' && Array.isArray(value)) return <>{value.map(v => <ChoiceChip field={field} id={v} key={v} />)}</>
   const color = typeof value === 'object' ? undefined : formatValue(field, String(value))?.color
   const shown = <Mark text={text(field, value, refs)} />
+  if (field.type === 'user') return <UserName id={String(value)}>{shown}</UserName>
   return color ? <span className={'fmt-' + color}>{shown}</span> : shown
 }
 
@@ -132,10 +133,7 @@ export function FieldInput({ appId, field, value, refs, onChange, autoFocus, inv
           onChange={e => onChange(e.target.checked ? [...picked, c.id] : picked.filter(v => v !== c.id))} />{c.label}</label>)}</span>
     }
     case 'user':
-      return <select {...common} value={text} onChange={e => onChange(e.target.value || null)}>
-        <option value=""></option>
-        <UserOptions selected={text} />
-      </select>
+      return <UserSelect {...common} value={text} onChange={onChange} />
     case 'relation':
       return <RelationInput {...{ appId, field, value, refs, onChange, autoFocus, invalid }} />
     default:
