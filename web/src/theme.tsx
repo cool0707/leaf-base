@@ -19,12 +19,16 @@ export function useKeyColor(appId: string, color?: string, preview?: string) {
   }, [now])
 }
 
-export function ColorPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const custom = !presets.some(([, c]) => c === value)
-  return <fieldset className="colors"><legend>キーカラー</legend>
+type Preset = readonly [name: string, color: string]
+/** 丸いアイコンの背景色。標準は白で、キーカラーと違って緑も1色として選ぶ。 */
+export const avatarPresets: readonly Preset[] = [['白(標準)', ''], ['緑', standard], ...presets.slice(1)]
+
+export function ColorPicker({ value, onChange, legend = 'キーカラー', presets: list = presets, base = standard }: { value: string; onChange: (v: string) => void; legend?: string; presets?: readonly Preset[]; base?: string }) {
+  const custom = !list.some(([, c]) => c === value)
+  return <fieldset className="colors"><legend>{legend}</legend>
     <div className="row">
-      {presets.map(([name, c]) => <label key={name} title={name}><input type="radio" name="key-color" aria-label={name} checked={c === value} onChange={() => onChange(c)} style={{ background: c || standard }} /></label>)}
-      <label className={'custom' + (custom ? ' on' : '')}><input type="color" aria-label="ほかの色" value={value || standard} onChange={e => onChange(e.target.value)} />ほかの色</label>
+      {list.map(([name, c]) => <label key={name} title={name}><input type="radio" name="key-color" aria-label={name} checked={c === value} onChange={() => onChange(c)} style={{ background: c || base }} /></label>)}
+      <label className={'custom' + (custom ? ' on' : '')}><input type="color" aria-label="ほかの色" value={value || base} onChange={e => onChange(e.target.value)} />ほかの色</label>
     </div>
     <small className="muted">明るい色を選んでも、文字が読めるように濃くして使います</small>
   </fieldset>

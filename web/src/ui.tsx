@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import { ApiError, type Department, type Me, type Org, type UserRef } from './api'
 
 export interface Session { me: Me; users: UserRef[]; org: Org; refreshUsers: () => void }
@@ -165,8 +165,13 @@ export function Labeled({ label, required, error, hint, children }: { label: str
   )
 }
 
-/** 名前の頭文字を入れた丸いアイコン。 */
-export const Avatar = ({ name }: { name: string }) => <span className="avatar" aria-hidden="true">{[...name.trim()][0]?.toUpperCase() ?? '?'}</span>
+/** 利用者の丸いアイコン。画像がないか読み込めなければ、名前の頭文字を出す。 */
+export function Avatar({ user, color = user.avatarColor }: { user: Pick<UserRef, 'id' | 'displayName'> & Partial<UserRef>; color?: string }) {
+  const [broken, setBroken] = useState<string>()
+  const file = user.avatarFile
+  if (file && file !== broken) return <img className="avatar" src={`/api/avatars/${user.id}/${file}`} alt="" onError={() => setBroken(file)} />
+  return <span className={color ? 'avatar colored' : 'avatar'} style={color ? { '--avatar': color } as CSSProperties : undefined} aria-hidden="true">{[...user.displayName.trim()][0]?.toUpperCase() ?? '?'}</span>
+}
 
 export const dateTime = (iso: string) =>
   new Date(iso).toLocaleString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })

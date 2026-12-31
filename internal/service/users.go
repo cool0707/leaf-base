@@ -19,6 +19,9 @@ type UserRef struct {
 
 	DepartmentID string `json:"departmentId"` // 所属なしは空
 	Title        string `json:"title"`        // 役職
+
+	AvatarColor string `json:"avatarColor"` // 丸いアイコンの背景色。空なら標準の色
+	AvatarFile  string `json:"avatarFile"`  // プロフィール画像のファイル名。なければ空
 }
 
 type User struct {
@@ -60,9 +63,9 @@ func (in *UserInput) normalize() error {
 func (s *Service) ListUserRefs(ctx context.Context) (out []UserRef, err error) {
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(r *sql.Rows) (u UserRef, err error) {
-			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.DepartmentID, &u.Title)
+			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.DepartmentID, &u.Title, &u.AvatarColor, &u.AvatarFile)
 			return
-		}, "SELECT id, display_name, status = 'active', coalesce(department_id, ''), title FROM users ORDER BY display_name, id")
+		}, "SELECT id, display_name, status = 'active', coalesce(department_id, ''), title, avatar_color, avatar_file FROM users ORDER BY display_name, id")
 		return err
 	})
 	return
@@ -75,11 +78,11 @@ func (s *Service) ListUsers(ctx context.Context, a Actor) (out []User, err error
 	err = s.core.Read(ctx, func(tx *sql.Tx) error {
 		out, err = collect(ctx, tx, func(r *sql.Rows) (u User, err error) {
 			var roles, auto, logins string
-			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.DepartmentID, &u.Title, &u.Email, &u.CreatedAt, &roles, &auto, &logins)
+			err = r.Scan(&u.ID, &u.DisplayName, &u.Active, &u.DepartmentID, &u.Title, &u.AvatarColor, &u.AvatarFile, &u.Email, &u.CreatedAt, &roles, &auto, &logins)
 			u.Logins = splitList(logins)
 			u.RoleIDs, u.AutoRoles = splitList(roles), splitList(auto)
 			return
-		}, `SELECT id, display_name, status = 'active', coalesce(department_id, ''), title, email, created_at,
+		}, `SELECT id, display_name, status = 'active', coalesce(department_id, ''), title, avatar_color, avatar_file, email, created_at,
 			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id AND source = 'manual'), ''),
 			coalesce((SELECT group_concat(role_id) FROM user_roles WHERE user_id = u.id AND source = 'directory'), ''), `+loginsSQL+` FROM users u ORDER BY display_name, id`)
 		return err

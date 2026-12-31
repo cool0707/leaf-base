@@ -20,6 +20,7 @@ import (
 const (
 	cookieName  = "leaf_session"
 	maxBodySize = 4 << 20
+	maxAvatar   = 1 << 20
 )
 
 type api struct {
@@ -93,6 +94,26 @@ func New(svc *service.Service, static fs.FS, secureCookie bool, auth Auth, serve
 			return nil, err
 		}
 		return nil, svc.ChangePassword(r.Context(), a, in.Current, in.Next)
+	})
+
+	on("PUT /api/me/avatar-color", func(r *http.Request, a service.Actor) (any, error) {
+		in, err := body[struct{ Color string }](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, svc.SetAvatarColor(r.Context(), a, in.Color)
+	})
+	on("PUT /api/me/avatar", func(r *http.Request, a service.Actor) (any, error) {
+		data, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxAvatar))
+		if err != nil {
+			return nil, badRequest("画像を受け取れませんでした。1MB以内のファイルを選んでください")
+		}
+		return nil, svc.SetAvatar(r.Context(), a, data)
+	})
+	on("DELETE /api/me/avatar", func(r *http.Request, a service.Actor) (any, error) { return nil, svc.DeleteAvatar(r.Context(), a) })
+	on("GET /api/avatars/{user}/{file}", func(r *http.Request, _ service.Actor) (any, error) {
+		data, err := svc.Avatar(r.Context(), r.PathValue("user"), r.PathValue("file"))
+		return picture(data), err
 	})
 
 	// ユーザー・ロール・バックアップ
@@ -623,6 +644,10 @@ func (h *api) wrap(fn handler) http.HandlerFunc {
 		case err == nil && v == nil:
 			w.WriteHeader(http.StatusNoContent)
 		case err == nil:
+			if p, ok := v.(picture); ok {
+				p.write(w)
+				return
+			}
 			writeJSON(w, http.StatusOK, v)
 		case errors.As(err, &e):
 			writeJSON(w, statusOf[e.Code], e)
@@ -632,6 +657,15 @@ func (h *api) wrap(fn handler) http.HandlerFunc {
 			writeJSON(w, 500, service.Error{Code: "internal", Message: "サーバー内部でエラーが発生しました"})
 		}
 	}
+}
+
+// picture は JSON ではなく画像(JPEG)として返す応答。差し替えると URL が変わるので、長くキャッシュさせる。
+type picture []byte
+
+func (p picture) write(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Write(p)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

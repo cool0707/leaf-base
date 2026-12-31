@@ -47,7 +47,7 @@ function Root() {
 const readRoute = () => location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
 
 function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) {
-  const { me } = useSession()
+  const { me, users } = useSession()
   const [route, setRoute] = useState(readRoute)
   useEffect(() => {
     const on = () => setRoute(readRoute())
@@ -63,7 +63,7 @@ function Shell({ auth, onLogout }: { auth: AuthMethods; onLogout: () => void }) 
           {can(me, 'system.admin') && <a href="#/admin" aria-current={page === 'admin' ? 'page' : undefined}>管理</a>}</nav>
         {page === 'apps' && a && <AppSearch key={a} appId={a} />}
         <Notifications />
-        <Menu name={me.displayName} label={<Avatar name={me.displayName} />}><div>
+        <Menu name={me.displayName} label={<Avatar user={users.find(u => u.id === me.id) ?? me} />}><div>
           <strong className="who">{me.displayName}</strong>
           <button onClick={e => { e.currentTarget.closest('details')!.open = false; go('/settings') }}>ユーザー設定</button>
           <button onClick={() => call('POST', '/logout').then(onLogout, toastError)}>ログアウト</button></div></Menu>
